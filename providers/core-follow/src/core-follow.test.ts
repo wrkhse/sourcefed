@@ -9,9 +9,11 @@ import {
   acknowledgeCoreFollow,
   BACKOFF_MS,
   closeCoreFollow,
+  coreFollowAckCount,
   coreFollowIdleMs,
   coreFollowRefusalsFor,
   coreFollowRunnerIds,
+  MAX_ACKED_IDS,
   MAX_ACK_ID_BYTES,
   MAX_CORE_LINE_BYTES,
   pollCoreFollow,
@@ -24,6 +26,11 @@ function eventsOf(result: SourcePollResult): MonitorEvent[] {
   if ("events" in result) return result.events;
 
   throw new Error("the poll was deferred");
+}
+
+/** Let the serialized ack-write chain drain without waiting on a real timer. */
+function flushAckWrites(): Promise<void> {
+  return new Promise<void>((resolve) => setImmediate(resolve));
 }
 
 type SpawnCall = {
@@ -404,6 +411,117 @@ describe("core-follow bridge", () => {
       assert.deepEqual(h.kills, [{ pid: -pid, signal: "SIGTERM" }]);
       assert.deepEqual(h.child().writes, ["stop\n"]);
       assert.deepEqual(coreFollowRunnerIds(), []);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("an_ack_ledger_is_bounded_at_the_rust_pending_cap", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("ledger", clock);
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+
+      const ids: string[] = [];
+      for (let i = 0; i < MAX_ACKED_IDS + 1; i += 1) {
+        ids[i] = `ledger-${i}`;
+      }
+      acknowledgeCoreFollow(h.context.monitorId, ids);
+      await flushAckWrites();
+
+      assert.equal(coreFollowAckCount(h.context.monitorId), MAX_ACKED_IDS);
+
+      // The oldest id fell off the bounded ledger, so its replay is delivered.
+      h.child().line({ id: ids[0], kind: "timer.fired" });
+      const replayed = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(
+        eventsOf(replayed).map((event) => event.id),
+        [ids[0]],
+      );
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("a_confirmed_ack_leaves_the_ledger", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("confirm", clock);
+    const line = { id: "confirmed-1", kind: "timer.fired" };
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+
+      h.child().line(line);
+      const delivered = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(
+        eventsOf(delivered).map((event) => event.id),
+        [line.id],
+      );
+
+      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      await flushAckWrites();
+      assert.equal(coreFollowAckCount(h.context.monitorId), 1);
+
+      h.child().note("sourcefed-core: ack confirmed-1: 1 event(s) removed\n");
+      assert.equal(coreFollowAckCount(h.context.monitorId), 0);
+
+      h.child().line(line);
+      const replayed = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(
+        eventsOf(replayed).map((event) => event.id),
+        [line.id],
+      );
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("an_acked_but_unconfirmed_replay_is_suppressed_after_a_respawn", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("unconfirmed", clock);
+    const line = { id: "unconfirmed-1", kind: "timer.fired" };
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+
+      h.child().line(line);
+      const delivered = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(
+        eventsOf(delivered).map((event) => event.id),
+        [line.id],
+      );
+
+      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      await flushAckWrites();
+      assert.equal(coreFollowAckCount(h.context.monitorId), 1);
+
+      h.child().exit(0, null);
+      await pollCoreFollow(h.context, h.deps);
+
+      h.child().line(line);
+      const replayed = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(eventsOf(replayed), []);
+      assert.equal(coreFollowAckCount(h.context.monitorId), 1);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("a_closed_monitor_refuses_to_spawn_again", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("closed", clock);
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+      const callsAfterSpawn = h.calls.length;
+
+      await closeCoreFollow(h.context.monitorId, h.deps);
+
+      const again = await pollCoreFollow(h.context, h.deps);
+      assert.equal("deferred" in again, true);
+      if ("deferred" in again) assert.equal(again.deferred, true);
+      assert.equal(h.calls.length, callsAfterSpawn);
     } finally {
       await closeCoreFollow(h.context.monitorId, h.deps);
     }

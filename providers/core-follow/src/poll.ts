@@ -18,11 +18,15 @@ export const CORE_FOLLOW_MARGIN_MS = 30_000;
 export const BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000];
 export const MAX_BACKOFF_COUNT = 5;
 export const RESTART_LIMIT_DETAIL = "core-follow-restart-limit";
+// Mirrors Rust's MAX_PENDING_EVENTS (rust/crates/core/src/store.rs): the child
+// holds at most this many pending events, so the ack ledger needs no more ids.
+export const MAX_ACKED_IDS = 1000;
 
 const MAX_BUFFER_BYTES = 1024 * 1024;
 const STDERR_TAIL_BYTES = 4096;
 const FOLLOW_COMPLETE = "sourcefed-core: follow-complete";
 const REAP_GRACE_MS = 2000;
+const ACK_CONFIRMED = /^sourcefed-core: ack (.+?): \d+ event\(s\) removed$/;
 
 /** The parts of the child boundary a test can replace. */
 export type CoreFollowDeps = {
@@ -68,6 +72,7 @@ type Runner = {
   killed: boolean;
   exited: boolean;
   acked: Set<string>;
+  ackOrder: string[];
   waiters: Set<(exited: boolean) => void>;
   writes: Promise<void>;
   context: SourceContext<CoreFollowSource>;
@@ -78,6 +83,32 @@ const RUNNERS = Symbol.for("sourcefed.core-follow.runners");
 // detail(source) cannot see monitorId, so the LABEL is shared by monitors with
 // identical job+every; state and respawn stay per monitorId.
 const sourceIndex = new Map<string, Set<string>>();
+
+const MAX_CLOSED_MONITORS = 4096;
+const CLOSED_MARKER_MS = 5000;
+const closedMonitors = new Map<string, number>();
+
+// The marker must outlive an in-flight poll tick but not a later restart, so
+// it expires after a few seconds; the bounded map keeps that short-lived
+// memory from growing without limit.
+function markClosed(monitorId: string): void {
+  closedMonitors.delete(monitorId);
+  closedMonitors.set(monitorId, Date.now());
+  while (closedMonitors.size > MAX_CLOSED_MONITORS) {
+    const oldest = closedMonitors.keys().next();
+    if (!oldest.done) closedMonitors.delete(oldest.value);
+  }
+}
+
+function isClosed(monitorId: string): boolean {
+  const markedAt = closedMonitors.get(monitorId);
+  if (markedAt === undefined) return false;
+  if (Date.now() - markedAt > CLOSED_MARKER_MS) {
+    closedMonitors.delete(monitorId);
+    return false;
+  }
+  return true;
+}
 
 function registry(): Map<string, Runner> {
   const store = globalThis as unknown as Record<symbol, unknown>;
@@ -205,7 +236,14 @@ export function parseCoreLine(
 function writeAck(runner: Runner, id: string): void {
   runner.writes = runner.writes
     .then(() => {
-      runner.acked.add(id);
+      if (!runner.acked.has(id)) {
+        runner.acked.add(id);
+        runner.ackOrder.push(id);
+        while (runner.ackOrder.length > MAX_ACKED_IDS) {
+          const oldest = runner.ackOrder.shift();
+          if (oldest !== undefined) runner.acked.delete(oldest);
+        }
+      }
       if (!runner.stopped) runner.child.stdin?.write(`ack ${id}\n`);
     })
     .catch(() => {
@@ -216,6 +254,11 @@ function writeAck(runner: Runner, id: string): void {
 /** The write side core calls after acknowledgeEvents delivers ids. */
 export function acknowledgeCoreFollow(monitorId: string, ids: string[]): void {
   void registry().get(monitorId)?.ack(ids);
+}
+
+/** Ids acknowledged by this monitor but not yet confirmed by the child. */
+export function coreFollowAckCount(monitorId: string): number {
+  return registry().get(monitorId)?.acked.size ?? 0;
 }
 
 function boundBuffer(buffer: string): string {
@@ -251,10 +294,22 @@ function appendStdout(runner: Runner, chunk: string | Buffer): void {
 }
 
 function appendStderr(runner: Runner, chunk: string | Buffer): void {
-  const text = runner.stderr + chunk.toString("utf8");
+  const incoming = chunk.toString("utf8");
+  const text = runner.stderr + incoming;
   runner.stderr =
     text.length > STDERR_TAIL_BYTES ? text.slice(-STDERR_TAIL_BYTES) : text;
   runner.lastLineAt = runner.context.now().getTime();
+
+  for (const raw of incoming.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    const match = ACK_CONFIRMED.exec(line);
+    if (!match) continue;
+    const id = match[1];
+    // A confirmation for an id we never acked has nothing to release.
+    if (!runner.acked.delete(id)) continue;
+    const at = runner.ackOrder.indexOf(id);
+    if (at >= 0) runner.ackOrder.splice(at, 1);
+  }
 }
 
 function settle(
@@ -387,7 +442,8 @@ function spawnChild(runner: Runner, deps: ResolvedDeps): void {
 function createRunner(
   context: SourceContext<CoreFollowSource>,
   deps: ResolvedDeps,
-): Runner {
+): Runner | undefined {
+  if (isClosed(context.monitorId)) return undefined;
   // spawnChild installs child before this runner is stored or returned.
   const runner: Runner = {
     child: undefined as unknown as FollowChild,
@@ -402,6 +458,7 @@ function createRunner(
     stopped: false,
     unregister: () => {},
     acked: new Set<string>(),
+    ackOrder: [],
     exited: true,
     killed: false,
     waiters: new Set<(exited: boolean) => void>(),
@@ -429,19 +486,24 @@ export async function pollCoreFollow(
   context: SourceContext<CoreFollowSource>,
   deps: CoreFollowDeps = {},
 ): Promise<SourcePollResult> {
+  if (isClosed(context.monitorId)) return { deferred: true };
   const resolved = resolveDeps(deps);
   const runners = registry();
   let runner = runners.get(context.monitorId);
 
   if (runner) {
     if (runner.timer) await runner.timer;
+    if (isClosed(context.monitorId)) return { deferred: true };
     const idleMs = coreFollowIdleMs(Number(context.source.every));
     if (context.now().getTime() - runner.lastLineAt > idleMs) {
       await reap(runner, resolved);
       if (runner.timer) await runner.timer;
+      if (isClosed(context.monitorId)) return { deferred: true };
     }
   } else {
-    runner = createRunner(context, resolved);
+    const created = createRunner(context, resolved);
+    if (!created) return { deferred: true };
+    runner = created;
     runners.set(context.monitorId, runner);
   }
 
@@ -480,6 +542,7 @@ export async function closeCoreFollow(
   monitorId: string,
   deps: CoreFollowDeps = {},
 ): Promise<void> {
+  markClosed(monitorId);
   const runners = registry();
   const runner = runners.get(monitorId);
   if (!runner) return;
