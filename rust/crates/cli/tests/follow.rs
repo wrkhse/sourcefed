@@ -221,8 +221,11 @@ struct FakeDaemon {
 #[cfg(unix)]
 impl FakeDaemon {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("tack.sock");
+        let dir = tempfile::Builder::new()
+            .prefix("h")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let socket = dir.path().join("s");
         let listener = UnixListener::bind(&socket).unwrap();
 
         Self {
@@ -353,6 +356,7 @@ fn follow_with_hook(dir: &Path, socket: &Path, max_polls: u32) -> ChildGuard {
         .arg("--event-before-socket")
         .arg(socket)
         .args(["--event-before-plugin", "p5-fixture"])
+        .env("HOME", socket.parent().unwrap())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -545,7 +549,9 @@ fn a_dropped_event_is_seen_but_not_pending() {
 
     assert!(
         printed.is_empty(),
-        "stderr: {stderr}; daemon saw {ids:?}; pending {pending_ids:?}; printed {printed:?}"
+        "stderr: {stderr}; daemon saw {ids:?}; pending {pending_ids:?}; printed {printed:?}; HOME: {:?}, socket: {:?}",
+        std::env::var_os("HOME"),
+        socket
     );
     assert!(ids.first().is_some(), "stderr: {stderr}");
     let id = EventId::new(ids.into_iter().next().unwrap()).unwrap();
@@ -558,7 +564,11 @@ fn a_dropped_event_is_seen_but_not_pending() {
 #[test]
 fn a_failed_hook_keeps_the_event() {
     for (kind, reply, reason) in [
-        ("timeout", Reply::Silent, None),
+        (
+            "timeout",
+            Reply::Silent,
+            Some("sourcefed-core: event-before-timeout"),
+        ),
         (
             "decode",
             Reply::Malformed,
@@ -745,7 +755,9 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
 
     assert!(
         printed.is_empty(),
-        "stderr: {stderr}; daemon saw {ids:?}; pending {pending_ids:?}; printed {printed:?}"
+        "stderr: {stderr}; daemon saw {ids:?}; pending {pending_ids:?}; printed {printed:?}; HOME: {:?}, socket: {:?}",
+        std::env::var_os("HOME"),
+        socket
     );
     assert!(ids.first().is_some(), "stderr: {stderr}");
     let dropped = ids.into_iter().next().unwrap();
