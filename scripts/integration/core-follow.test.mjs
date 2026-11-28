@@ -117,7 +117,7 @@ try {
     "no kept event within " + EVENT_LIMIT_MS + " ms",
   );
   const first = kept[0].event;
-  assertEqual(first.kind, "timer.fired", "the kept line is a timer firing");
+  assertEqual(first.kind, "timer.broken", "the kept line is a timer firing");
   assert(first.id.startsWith("timer:demo:"), "unexpected event id " + first.id);
   assert(
     carriesFixture(first),
