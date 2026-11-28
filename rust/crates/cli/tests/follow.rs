@@ -286,7 +286,11 @@ fn serve(
                 let mut reader = BufReader::new(&mut stream);
                 let read = reader.read_until(b'\n', &mut line).unwrap();
 
-                assert!(read > 0, "fake daemon saw an empty request");
+                if read == 0 {
+                    // A hook whose deadline expires can drop the stream
+                    // before writing a request. Nothing to verify here.
+                    continue;
+                }
 
                 serde_json::from_slice::<Value>(&line).unwrap()
             };
