@@ -25,24 +25,34 @@ export function clearAckHandlers(): void {
 
 export type CloseHandler = () => void | Promise<void>;
 
-const closeHandlers = new Map<string, CloseHandler>();
+const CLOSE_HANDLERS = Symbol.for("sourcefed.core.close-handlers");
+
+function closeHandlerRegistry(): Map<string, CloseHandler> {
+  const store = globalThis as unknown as Record<symbol, unknown>;
+  let handlers = store[CLOSE_HANDLERS];
+  if (!handlers) {
+    handlers = new Map<string, CloseHandler>();
+    store[CLOSE_HANDLERS] = handlers;
+  }
+  return handlers as Map<string, CloseHandler>;
+}
 
 export function registerCloseHandler(
   monitorID: string,
   handler: CloseHandler,
 ): () => void {
-  closeHandlers.set(monitorID, handler);
+  closeHandlerRegistry().set(monitorID, handler);
 
   return () => {
-    if (closeHandlers.get(monitorID) === handler)
-      closeHandlers.delete(monitorID);
+    const handlers = closeHandlerRegistry();
+    if (handlers.get(monitorID) === handler) handlers.delete(monitorID);
   };
 }
 
 export async function notifyClose(monitorID: string): Promise<void> {
-  await closeHandlers.get(monitorID)?.();
+  await closeHandlerRegistry().get(monitorID)?.();
 }
 
 export function clearCloseHandlers(): void {
-  closeHandlers.clear();
+  closeHandlerRegistry().clear();
 }
