@@ -37,6 +37,10 @@ const ENTRIES = [
     outfile: "providers/timer/dist/index.js",
   },
   {
+    entry: "providers/core-follow/src/index.ts",
+    outfile: "providers/core-follow/dist/index.js",
+  },
+  {
     entry: "packages/daemon/src/index.ts",
     outfile: "packages/daemon/dist/index.js",
   },

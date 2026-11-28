@@ -1,0 +1,348 @@
+import assert from "node:assert/strict";
+import type { SpawnOptions } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { describe, test } from "node:test";
+import type { SourceContext } from "@sourcefed/sdk";
+import { coreFollowSource } from "./monitor.ts";
+import {
+  acknowledgeCoreFollow,
+  BACKOFF_MS,
+  closeCoreFollow,
+  coreFollowIdleMs,
+  MAX_ACK_ID_BYTES,
+  MAX_CORE_LINE_BYTES,
+  pollCoreFollow,
+  RESTART_LIMIT_DETAIL,
+  restartLimitFor,
+  type CoreFollowDeps,
+} from "./poll.ts";
+import type { CoreFollowSource } from "./schema.ts";
+
+type SpawnCall = {
+  command: string;
+  args: string[];
+  options: SpawnOptions;
+};
+
+type KillCall = { pid: number; signal: NodeJS.Signals };
+
+type StubDeps = Required<CoreFollowDeps>;
+
+class StubChild extends EventEmitter {
+  readonly stdout = new EventEmitter();
+  readonly stderr = new EventEmitter();
+  readonly writes: string[] = [];
+  readonly stdin = {
+    write: (chunk: string) => {
+      this.writes.push(chunk);
+      return true;
+    },
+  };
+  private gone = false;
+
+  constructor(readonly pid: number) {
+    super();
+  }
+
+  line(json: unknown): void {
+    this.stdout.emit("data", Buffer.from(JSON.stringify(json) + "\n"));
+  }
+
+  note(text: string): void {
+    this.stderr.emit("data", Buffer.from(text));
+  }
+
+  exit(code: number | null = 0, signal: NodeJS.Signals | null = null): void {
+    if (this.gone) return;
+    this.gone = true;
+    this.emit("exit", code, signal);
+  }
+}
+
+type Harness = {
+  source: CoreFollowSource;
+  context: SourceContext<CoreFollowSource>;
+  deps: StubDeps;
+  calls: SpawnCall[];
+  children: StubChild[];
+  sleeps: number[];
+  kills: KillCall[];
+  child: () => StubChild;
+};
+
+function harness(job: string, clock: { now: Date }): Harness {
+  const source: CoreFollowSource = {
+    type: "core-follow",
+    job,
+    every: "60",
+  };
+  const calls: SpawnCall[] = [];
+  const children: StubChild[] = [];
+  const sleeps: number[] = [];
+  const kills: KillCall[] = [];
+
+  const spawn = ((command: string, args: string[], options: SpawnOptions) => {
+    calls.push({ command, args, options });
+    const child = new StubChild(4000 + children.length);
+    children.push(child);
+    return child;
+  }) as unknown as StubDeps["spawn"];
+
+  const deps: StubDeps = {
+    spawn,
+    sleep: async (ms: number) => {
+      sleeps.push(ms);
+    },
+    kill: (pid: number, signal: NodeJS.Signals) => {
+      kills.push({ pid, signal });
+      const child = children.find((item) => item.pid === Math.abs(pid));
+      child?.exit(0, signal);
+    },
+  };
+
+  return {
+    source,
+    context: {
+      source,
+      cursor: undefined,
+      monitorId: `core-follow-test-${job}`,
+      http: {} as never,
+      mcp: {} as never,
+      now: () => clock.now,
+    },
+    deps,
+    calls,
+    children,
+    sleeps,
+    kills,
+    child: () => {
+      const child = children.at(-1);
+      if (!child) throw new Error("no child spawned");
+      return child;
+    },
+  };
+}
+
+describe("core-follow bridge", () => {
+  test("an_ack_waits_for_delivery", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("ack", clock);
+    const line = {
+      id: "timer:ack:2026-11-29T00:00:00Z",
+      kind: "timer.fired",
+      summary: "timer ack fired",
+    };
+
+    try {
+      const first = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(first.events, []);
+
+      h.child().line(line);
+      const delivered = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(
+        delivered.events.map((event) => event.id),
+        [line.id],
+      );
+      assert.deepEqual(h.child().writes, []);
+
+      // The stub replays on this child: the intake path is the same one a fresh
+      // child uses when it re-emits a still-pending id from its state directory.
+      h.child().line(line);
+      const replay = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(
+        replay.events.map((event) => event.id),
+        [line.id],
+      );
+      assert.deepEqual(h.child().writes, []);
+
+      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      await Promise.resolve();
+      assert.deepEqual(h.child().writes, [`ack ${line.id}\n`]);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("a_replayed_unacked_event_is_delivered_again", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("replay", clock);
+    const line = { id: "timer:replay:1", kind: "timer.fired" };
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+      h.child().line(line);
+      const unacked = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(
+        unacked.events.map((event) => event.id),
+        [line.id],
+      );
+      assert.equal(unacked.events[0]?.summary, "timer.fired");
+
+      h.child().line(line);
+      const again = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(
+        again.events.map((event) => event.id),
+        [line.id],
+      );
+      assert.deepEqual(h.child().writes, []);
+
+      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      await Promise.resolve();
+      assert.deepEqual(h.child().writes, [`ack ${line.id}\n`]);
+
+      h.child().line(line);
+      const consumed = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(consumed.events, []);
+      await Promise.resolve();
+      assert.deepEqual(h.child().writes, [
+        `ack ${line.id}\n`,
+        `ack ${line.id}\n`,
+      ]);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("an_over_long_line_and_an_oversized_id_are_rejected_by_name", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("limits", clock);
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (message?: unknown) => {
+      warnings.push(String(message));
+    };
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+      h.child().line({
+        id: "long",
+        kind: "timer.fired",
+        summary: "x".repeat(MAX_CORE_LINE_BYTES),
+      });
+      h.child().line({
+        id: "i".repeat(MAX_ACK_ID_BYTES + 1),
+        kind: "timer.fired",
+      });
+      h.child().line({ id: "ok", kind: "timer.fired" });
+
+      const result = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(warnings, [
+        "core-line-too-long",
+        "core-ack-id-too-long",
+      ]);
+      assert.deepEqual(
+        result.events.map((event) => event.id),
+        ["ok"],
+      );
+      assert.equal(result.events[0]?.summary, "timer.fired");
+    } finally {
+      console.warn = originalWarn;
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("a_silent_child_is_reaped_and_restarted", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("idle", clock);
+
+    try {
+      assert.equal(coreFollowIdleMs(60), 150_000);
+      await pollCoreFollow(h.context, h.deps);
+
+      for (let index = 0; index < 5; index += 1) {
+        clock.now = new Date(clock.now.getTime() + 150_001);
+        await pollCoreFollow(h.context, h.deps);
+      }
+
+      assert.deepEqual(
+        h.kills,
+        h.children
+          .slice(0, 5)
+          .map((child) => ({ pid: -child.pid, signal: "SIGTERM" })),
+      );
+      assert.deepEqual(h.sleeps, BACKOFF_MS.slice(0, 5));
+      assert.equal(h.calls.length, 6);
+      assert.equal(restartLimitFor(h.source), true);
+      assert.equal(coreFollowSource.detail(h.source), RESTART_LIMIT_DETAIL);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("a_clean_exit_respawns_without_backoff_and_a_line_resets_the_count", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("clean", clock);
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+      h.child().note("sourcefed-core: follow-complete\n");
+      h.child().exit(0, null);
+      await pollCoreFollow(h.context, h.deps);
+      assert.equal(h.calls.length, 2);
+      assert.deepEqual(h.sleeps, []);
+
+      h.child().exit(0, null);
+      await pollCoreFollow(h.context, h.deps);
+      assert.equal(h.calls.length, 3);
+      assert.deepEqual(h.sleeps, [1000]);
+
+      h.child().line({ id: "healthy", kind: "timer.fired" });
+      const delivered = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(
+        delivered.events.map((event) => event.id),
+        ["healthy"],
+      );
+
+      h.child().exit(0, null);
+      await pollCoreFollow(h.context, h.deps);
+      assert.equal(h.calls.length, 4);
+      assert.deepEqual(h.sleeps, [1000, 1000]);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("the_child_gets_only_an_opaque_socket_and_plugin_argument", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("argv", clock);
+    const savedSocket = process.env.SOURCEFED_TACK_SOCKET;
+    const savedPlugin = process.env.SOURCEFED_CORE_FOLLOW_PLUGIN;
+    process.env.SOURCEFED_TACK_SOCKET = "/run/user/1000/tackd.sock";
+    process.env.SOURCEFED_CORE_FOLLOW_PLUGIN = "chauffeur-triage";
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+      const args = h.calls[0]?.args ?? [];
+      assert.equal(args[0], "follow");
+      assert.deepEqual(args.slice(1, 5), ["--job", "argv", "--every", "60"]);
+      assert.equal(
+        args.filter((arg) => arg === "--event-before-socket").length,
+        1,
+      );
+      assert.equal(
+        args.filter((arg) => arg === "--event-before-plugin").length,
+        1,
+      );
+      assert.equal(
+        args[args.indexOf("--event-before-socket") + 1],
+        "/run/user/1000/tackd.sock",
+      );
+      assert.equal(
+        args[args.indexOf("--event-before-plugin") + 1],
+        "chauffeur-triage",
+      );
+      assert.equal(
+        args.some((arg) => arg.startsWith("{")),
+        false,
+      );
+      assert.equal(h.calls[0]?.options.detached, true);
+    } finally {
+      if (savedSocket === undefined) delete process.env.SOURCEFED_TACK_SOCKET;
+      else process.env.SOURCEFED_TACK_SOCKET = savedSocket;
+      if (savedPlugin === undefined)
+        delete process.env.SOURCEFED_CORE_FOLLOW_PLUGIN;
+      else process.env.SOURCEFED_CORE_FOLLOW_PLUGIN = savedPlugin;
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+});

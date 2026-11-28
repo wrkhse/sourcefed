@@ -4,12 +4,15 @@ import type {
   MonitorSource,
   SourceInput,
 } from "@sourcefed/core";
+import { CoreFollowMonitor } from "@sourcefed/provider-core-follow";
 import { GithubIssuesMonitor, GithubMonitor } from "@sourcefed/provider-github";
 import { JiraMonitor, JiraQueryMonitor } from "@sourcefed/provider-jira";
 import { ScheduleMonitor } from "@sourcefed/provider-schedule";
 import { SlackMonitor } from "@sourcefed/provider-slack";
 import { TimerMonitor } from "@sourcefed/provider-timer";
 import { YabMonitor } from "@sourcefed/provider-yab";
+
+const configured = Boolean(process.env.SOURCEFED_CORE_FOLLOW_BIN);
 
 export const SOURCE_MAP = {
   jira: JiraMonitor,
@@ -20,6 +23,7 @@ export const SOURCE_MAP = {
   yab: YabMonitor,
   schedule: ScheduleMonitor,
   timer: TimerMonitor,
+  ...(configured ? { "core-follow": CoreFollowMonitor } : {}),
 };
 
 export const SOURCE_TYPES = Object.keys(SOURCE_MAP) as [string, ...string[]];

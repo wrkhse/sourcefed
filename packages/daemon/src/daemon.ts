@@ -2,6 +2,7 @@ import {
   JsonMonitorEventQueue,
   JsonMonitorStore,
   MonitorRuntime,
+  notifyAck,
   type MonitorEventQueue,
   type MonitorRecord,
   type MonitorStore,
@@ -139,6 +140,12 @@ export class SourcefedDaemon {
     target: MonitorTarget,
     input: DaemonCreateInput,
   ): Promise<DaemonResult> {
+    if (
+      input.sourceType === "core-follow" &&
+      !process.env.SOURCEFED_CORE_FOLLOW_BIN
+    )
+      return { ok: false, error: "core-follow-not-configured" };
+
     if (!(input.sourceType in SOURCE_MAP))
       return {
         ok: false,
@@ -263,6 +270,15 @@ export class SourcefedDaemon {
     const queued = await this.queue.read(target);
     const acked = queued.filter((event) => eventIDs.includes(event.id));
     await this.queue.acknowledge(target, eventIDs);
+
+    const ackedByMonitor = new Map<string, string[]>();
+    for (const event of acked) {
+      const ids = ackedByMonitor.get(event.monitorID) ?? [];
+      ids.push(event.id);
+      ackedByMonitor.set(event.monitorID, ids);
+    }
+    for (const [monitorID, ids] of ackedByMonitor) notifyAck(monitorID, ids);
+
     const monitors = await this.service.list();
     const deliveryByMonitor = new Map(
       monitors.map((monitor) => [monitor.id, monitor.delivery] as const),

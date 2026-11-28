@@ -1,0 +1,434 @@
+import { spawn } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import {
+  registerAckHandler,
+  toMonitorEvent,
+  type EventSubject,
+  type MonitorEvent,
+  type SourceEvent,
+  type SourcePollResult,
+} from "@sourcefed/core";
+import type { SourceContext } from "@sourcefed/sdk";
+import type { CoreFollowSource } from "./schema.ts";
+
+export const MAX_CORE_LINE_BYTES = 64 * 1024;
+export const MAX_ACK_ID_BYTES = 256;
+export const CORE_FOLLOW_MARGIN_MS = 30_000;
+export const BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000];
+export const MAX_BACKOFF_COUNT = 5;
+export const RESTART_LIMIT_DETAIL = "core-follow-restart-limit";
+
+const MAX_BUFFER_BYTES = 1024 * 1024;
+const STDERR_TAIL_BYTES = 4096;
+const FOLLOW_COMPLETE = "sourcefed-core: follow-complete";
+const REAP_GRACE_MS = 2000;
+
+/** The parts of the child boundary a test can replace. */
+export type CoreFollowDeps = {
+  spawn?: typeof spawn;
+  sleep?: (ms: number) => Promise<void>;
+  kill?: (pid: number, signal: NodeJS.Signals) => void;
+};
+
+type ResolvedDeps = Required<CoreFollowDeps>;
+
+type FollowChild = {
+  pid?: number;
+  stdin: { write(chunk: string): unknown } | null;
+  stdout: {
+    on(event: "data", listener: (chunk: string | Buffer) => void): unknown;
+  };
+  stderr: {
+    on(event: "data", listener: (chunk: string | Buffer) => void): unknown;
+  };
+  on(
+    event: "exit",
+    listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+  ): unknown;
+};
+
+/** The one child a monitor owns, and everything that changes around it. */
+type Runner = {
+  child: FollowChild;
+  buffer: string;
+  stderr: string;
+  linesSeen: number;
+  healthy: boolean;
+  backoffCount: number;
+  lastLineAt: number;
+  stopped: boolean;
+  unregister: () => void;
+  timer?: Promise<void>;
+  killed: boolean;
+  exited: boolean;
+  acked: Set<string>;
+  waiters: Set<() => void>;
+  writes: Promise<void>;
+  context: SourceContext<CoreFollowSource>;
+  ack: (ids: string[]) => Promise<void>;
+};
+
+const RUNNERS = Symbol.for("sourcefed.core-follow.runners");
+const restartLimited = new Set<string>();
+
+function registry(): Map<string, Runner> {
+  const store = globalThis as unknown as Record<symbol, unknown>;
+  let runners = store[RUNNERS];
+  if (!runners) {
+    runners = new Map<string, Runner>();
+    store[RUNNERS] = runners;
+  }
+  return runners as Map<string, Runner>;
+}
+
+function sourceKey(source: CoreFollowSource): string {
+  return `core-follow:${source.job}:${source.every}`;
+}
+
+/** Whether this source has hit five abnormal restarts in a row. */
+export function restartLimitFor(source: CoreFollowSource): boolean {
+  return restartLimited.has(sourceKey(source));
+}
+
+/** Two firing periods plus a margin of scheduling jitter. */
+export function coreFollowIdleMs(everySeconds: number): number {
+  return 2 * everySeconds * 1000 + CORE_FOLLOW_MARGIN_MS;
+}
+
+function resolveDeps(deps: CoreFollowDeps): ResolvedDeps {
+  return {
+    spawn: deps.spawn ?? spawn,
+    sleep:
+      deps.sleep ??
+      ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
+    kill: deps.kill ?? ((pid, signal) => process.kill(pid, signal)),
+  };
+}
+
+/** Splits complete, newline-terminated lines and keeps the trailing partial line. */
+export function readCoreLines(buffer: string): {
+  lines: string[];
+  rest: string;
+} {
+  const lines: string[] = [];
+  let rest = buffer;
+  while (true) {
+    const newline = rest.indexOf("\n");
+    if (newline < 0) break;
+    lines.push(rest.slice(0, newline));
+    rest = rest.slice(newline + 1);
+  }
+  return { lines, rest };
+}
+
+/** One JSON line from the child, or undefined when it cannot be delivered. */
+export function parseCoreLine(
+  line: string,
+  source: CoreFollowSource,
+  now: () => Date,
+): MonitorEvent | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object") return undefined;
+  const raw = parsed as Record<string, unknown>;
+
+  const id = typeof raw.id === "string" ? raw.id : undefined;
+  if (id !== undefined && Buffer.byteLength(id, "utf8") > MAX_ACK_ID_BYTES) {
+    console.warn("core-ack-id-too-long");
+    return undefined;
+  }
+
+  const kind = typeof raw.kind === "string" ? raw.kind : "core-follow";
+  const at = typeof raw.at === "string" ? raw.at : now().toISOString();
+  const summary = typeof raw.summary === "string" ? raw.summary : kind;
+  const actionable =
+    typeof raw.actionable === "boolean" ? raw.actionable : true;
+
+  const event: SourceEvent = { kind, at, summary, actionable };
+  if (id !== undefined) event.id = id;
+  if (raw.subject !== undefined) event.subject = raw.subject as EventSubject;
+
+  return toMonitorEvent(event, source);
+}
+
+function writeAck(runner: Runner, id: string): void {
+  runner.writes = runner.writes
+    .then(() => {
+      runner.acked.add(id);
+      if (!runner.stopped) runner.child.stdin?.write(`ack ${id}\n`);
+    })
+    .catch(() => {
+      // A closed stdin only causes a duplicate delivery, never a lost event.
+    });
+}
+
+/** The write side core calls after acknowledgeEvents delivers ids. */
+export function acknowledgeCoreFollow(monitorId: string, ids: string[]): void {
+  void registry().get(monitorId)?.ack(ids);
+}
+
+function boundBuffer(buffer: string): string {
+  let kept = buffer;
+  while (Buffer.byteLength(kept, "utf8") > MAX_BUFFER_BYTES) {
+    const newline = kept.indexOf("\n");
+    kept = newline < 0 ? "" : kept.slice(newline + 1);
+  }
+  return kept;
+}
+
+function appendStdout(runner: Runner, chunk: string | Buffer): void {
+  runner.buffer += chunk.toString("utf8");
+
+  let search = 0;
+  let kept = "";
+  while (true) {
+    const newline = runner.buffer.indexOf("\n", search);
+    if (newline < 0) {
+      kept += runner.buffer.slice(search);
+      break;
+    }
+    const line = runner.buffer.slice(search, newline);
+    if (Buffer.byteLength(line, "utf8") > MAX_CORE_LINE_BYTES) {
+      console.warn("core-line-too-long");
+    } else {
+      kept += line + "\n";
+    }
+    search = newline + 1;
+  }
+  runner.buffer = boundBuffer(kept);
+}
+
+function appendStderr(runner: Runner, chunk: string | Buffer): void {
+  const text = runner.stderr + chunk.toString("utf8");
+  runner.stderr =
+    text.length > STDERR_TAIL_BYTES ? text.slice(-STDERR_TAIL_BYTES) : text;
+}
+
+function settle(
+  runner: Runner,
+  ms: number,
+  sleep: (ms: number) => Promise<void>,
+): Promise<boolean> {
+  if (runner.exited) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    let done = false;
+    const finish = (exited: boolean) => {
+      if (done) return;
+      done = true;
+      runner.waiters.delete(finish);
+      resolve(exited);
+    };
+    runner.waiters.add(finish);
+    void sleep(ms).then(() => finish(runner.exited));
+  });
+}
+
+function signalGroup(
+  deps: ResolvedDeps,
+  pid: number,
+  name: NodeJS.Signals,
+): void {
+  try {
+    deps.kill(-pid, name);
+  } catch {
+    // The group is already gone; the exit wait below settles it.
+  }
+}
+
+async function reap(runner: Runner, deps: ResolvedDeps): Promise<void> {
+  if (runner.exited) return;
+  runner.killed = true;
+  const pid = runner.child.pid;
+  if (pid === undefined) return;
+
+  signalGroup(deps, pid, "SIGTERM");
+  if (!(await settle(runner, REAP_GRACE_MS, deps.sleep))) {
+    signalGroup(deps, pid, "SIGKILL");
+    await settle(runner, REAP_GRACE_MS, deps.sleep);
+  }
+}
+
+function onExit(runner: Runner, deps: ResolvedDeps, code: number | null): void {
+  if (runner.exited) return;
+  runner.exited = true;
+  for (const waiter of [...runner.waiters]) waiter();
+  runner.waiters.clear();
+  if (runner.stopped) return;
+
+  const pending = restart(runner, deps, code === 0 && !runner.killed).catch(
+    () => {},
+  );
+  runner.timer = pending;
+  void pending.then(() => {
+    if (runner.timer === pending) runner.timer = undefined;
+  });
+}
+
+async function restart(
+  runner: Runner,
+  deps: ResolvedDeps,
+  clean: boolean,
+): Promise<void> {
+  if (clean && runner.stderr.includes(FOLLOW_COMPLETE)) {
+    runner.backoffCount = 0;
+  } else {
+    runner.backoffCount = Math.min(
+      runner.backoffCount + 1,
+      MAX_BACKOFF_COUNT + 1,
+    );
+    if (runner.backoffCount >= MAX_BACKOFF_COUNT) {
+      restartLimited.add(sourceKey(runner.context.source));
+    }
+    const index = Math.min(runner.backoffCount - 1, BACKOFF_MS.length - 1);
+    await deps.sleep(BACKOFF_MS[index]);
+  }
+  if (!runner.stopped) spawnChild(runner, deps);
+}
+
+function spawnChild(runner: Runner, deps: ResolvedDeps): void {
+  const { source, monitorId, now } = runner.context;
+  const args = [
+    "follow",
+    "--job",
+    source.job,
+    "--every",
+    source.every,
+    "--state-dir",
+    path.join(
+      process.env.SOURCEFED_STATE_DIR ?? os.tmpdir(),
+      "core-follow",
+      monitorId.replace(/[^a-zA-Z0-9_-]/g, "_"),
+    ),
+    "--max-polls",
+    "65535",
+  ];
+
+  const socket = process.env.SOURCEFED_TACK_SOCKET;
+  const plugin = process.env.SOURCEFED_CORE_FOLLOW_PLUGIN;
+  if (socket && plugin) {
+    args.push("--event-before-socket", socket);
+    args.push("--event-before-plugin", plugin);
+  }
+
+  const child = deps.spawn(
+    process.env.SOURCEFED_CORE_FOLLOW_BIN ?? "sourcefed-core",
+    args,
+    { detached: true, stdio: "pipe", env: process.env },
+  ) as unknown as FollowChild;
+  runner.child = child;
+  runner.exited = false;
+  runner.killed = false;
+  runner.buffer = "";
+  runner.stderr = "";
+  runner.lastLineAt = now().getTime();
+
+  child.stdout.on("data", (chunk) => appendStdout(runner, chunk));
+  child.stderr.on("data", (chunk) => appendStderr(runner, chunk));
+  child.on("exit", (code) => onExit(runner, deps, code));
+}
+
+function createRunner(
+  context: SourceContext<CoreFollowSource>,
+  deps: ResolvedDeps,
+): Runner {
+  // spawnChild installs child before this runner is stored or returned.
+  const runner: Runner = {
+    child: undefined as unknown as FollowChild,
+    buffer: "",
+    stderr: "",
+    linesSeen: 0,
+    healthy: false,
+    backoffCount: 0,
+    lastLineAt: context.now().getTime(),
+    stopped: false,
+    unregister: () => {},
+    acked: new Set<string>(),
+    exited: true,
+    killed: false,
+    waiters: new Set<() => void>(),
+    writes: Promise.resolve(),
+    context,
+    ack: async (ids) => {
+      for (const id of ids) writeAck(runner, id);
+    },
+  };
+  const unregister = registerAckHandler(context.monitorId, runner.ack);
+  runner.unregister = typeof unregister === "function" ? unregister : () => {};
+  spawnChild(runner, deps);
+  return runner;
+}
+
+/** One poll: take the complete lines the child has written since the last one. */
+export async function pollCoreFollow(
+  context: SourceContext<CoreFollowSource>,
+  deps: CoreFollowDeps = {},
+): Promise<SourcePollResult> {
+  const resolved = resolveDeps(deps);
+  const runners = registry();
+  let runner = runners.get(context.monitorId);
+
+  if (runner) {
+    if (runner.timer) await runner.timer;
+    const idleMs = coreFollowIdleMs(Number(context.source.every));
+    if (context.now().getTime() - runner.lastLineAt > idleMs) {
+      await reap(runner, resolved);
+      if (runner.timer) await runner.timer;
+    }
+  } else {
+    runner = createRunner(context, resolved);
+    runners.set(context.monitorId, runner);
+  }
+
+  const { lines, rest } = readCoreLines(runner.buffer);
+  runner.buffer = rest;
+
+  const events: MonitorEvent[] = [];
+  for (const line of lines) {
+    const event = parseCoreLine(line, context.source, context.now);
+    if (!event) continue;
+
+    runner.linesSeen += 1;
+    runner.healthy = true;
+    runner.lastLineAt = context.now().getTime();
+    runner.backoffCount = 0;
+    restartLimited.delete(sourceKey(context.source));
+
+    if (event.id && runner.acked.has(event.id)) {
+      writeAck(runner, event.id);
+      continue;
+    }
+    events.push(event);
+  }
+
+  return {
+    cursor: { checkedAt: context.now().toISOString() },
+    events,
+    terminal: false,
+  };
+}
+
+/** Stop the child, drain its exit and release the ack handler. */
+export async function closeCoreFollow(
+  monitorId: string,
+  deps: CoreFollowDeps = {},
+): Promise<void> {
+  const runners = registry();
+  const runner = runners.get(monitorId);
+  if (!runner) return;
+
+  runner.stopped = true;
+  try {
+    runner.child.stdin?.write("stop\n");
+  } catch {
+    // A closed stdin only causes a duplicate delivery, never a lost event.
+  }
+  await reap(runner, resolveDeps(deps));
+  if (runner.timer) await runner.timer;
+  runner.unregister();
+  runners.delete(monitorId);
+}

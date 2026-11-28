@@ -74,6 +74,36 @@ jobs:
       - run: npm run build:public
       - run: npm run integration -- provider-timer.test.mjs
 
+  core-follow-integration:
+    name: Core follow integration
+    needs: [check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Read the pinned toolchain
+        id: toolchain
+        shell: bash
+        working-directory: rust
+        run: |
+          channel=$(sed -n 's/^channel = \(.*\)/\1/p' rust-toolchain.toml)
+          channel=${channel//\"/}
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: rustfmt, clippy
+      - name: Build sourcefed-core
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml --bin sourcefed-core
+      - run: npm run build:tui
+      - run: npm run build:public
+      - run: SOURCEFED_TEST_CORE_BIN=$GITHUB_WORKSPACE/rust/target/release/sourcefed-core npm run integration -- core-follow.test.mjs
+
   # Formatting is checked by tidy, pinned by version and archive checksum.
   format:
     name: Format
@@ -137,7 +167,14 @@ jobs:
           exit "$status"
 
   review:
-    needs: [check, pi-integration, timer-integration, format]
+    needs:
+      [
+        check,
+        pi-integration,
+        timer-integration,
+        core-follow-integration,
+        format,
+      ]
     # Pull requests from forks get no secrets, so they cannot be reviewed here.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
