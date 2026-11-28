@@ -261,6 +261,13 @@ try {
     "core-follow-job-too-long",
     "the refusal names the job cap",
   );
+  assertEqual(
+    tackCalls.some((call) =>
+      String(call.request?.call?.input?.id ?? "").includes(longJob),
+    ),
+    false,
+    "the refused job opened no tack connection",
+  );
 
   console.log(
     "core-follow: a kept firing replays until acked, an ack stops the " +
