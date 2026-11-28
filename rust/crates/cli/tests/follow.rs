@@ -272,6 +272,7 @@ fn serve(
     let worker = thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
         let mut ids = Vec::new();
+        let mut silent = Vec::new();
 
         loop {
             let Some(mut stream) = accept_bounded(&listener, &worker_stop, deadline)
@@ -314,7 +315,7 @@ fn serve(
                     stream.write_all(b"not json\n").unwrap();
                 }
                 Reply::Silent => {
-                    thread::sleep(Duration::from_millis(300));
+                    silent.push(stream);
                 }
                 Reply::Close => {}
             }
@@ -609,7 +610,7 @@ fn a_failed_hook_keeps_the_event() {
             "timeout",
             Reply::Silent,
             "sourcefed-core: event-before-timeout",
-            false,
+            true,
         ),
         (
             "decode",
