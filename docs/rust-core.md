@@ -213,7 +213,8 @@ With `--event-before-socket` and `--event-before-plugin` both set, `follow`
 asks the named tack hook for a verdict before each commit. A kept event prints
 with the plugin's annotations; a drop leaves the id seen and prints no line.
 Each option requires the other; the P5 page owns that assertion. `--job` is
-capped at 200 bytes so a derived timer id fits the 256-byte event-id bound.
+capped at 128 bytes, the monitor-id limit, so a derived timer id stays below
+165 bytes.
 
 Delivery is at least once: pending events are saved, so every event not
 acknowledged prints again after a restart. An acknowledgement that arrives

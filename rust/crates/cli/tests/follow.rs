@@ -527,14 +527,20 @@ fn a_dropped_event_is_seen_but_not_pending() {
     let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
     assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line == "sourcefed-core: plugin-drop:p5-fixture"),
+        "stderr: {stderr}"
+    );
 
     let store = Store::open(dir.path()).unwrap();
     let key = follow_key();
     let pending_ids: Vec<String> = store
-        .pending(&follow_key())
-        .unwrap_or_default()
-        .iter()
-        .map(|e| e.id().as_str().to_owned())
+        .pending(&key)
+        .into_iter()
+        .flatten()
+        .map(|event| event.id().as_str().to_owned())
         .collect();
 
     assert!(
@@ -551,10 +557,18 @@ fn a_dropped_event_is_seen_but_not_pending() {
 #[cfg(unix)]
 #[test]
 fn a_failed_hook_keeps_the_event() {
-    for (kind, reply) in [
-        ("timeout", Reply::Silent),
-        ("decode", Reply::Malformed),
-        ("peer close", Reply::Close),
+    for (kind, reply, reason) in [
+        ("timeout", Reply::Silent, None),
+        (
+            "decode",
+            Reply::Malformed,
+            Some("sourcefed-core: event-before-decode"),
+        ),
+        (
+            "peer close",
+            Reply::Close,
+            Some("sourcefed-core: event-before-peer-closed"),
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let daemon = FakeDaemon::new();
@@ -585,6 +599,13 @@ fn a_failed_hook_keeps_the_event() {
         join_bounded(worker, Instant::now() + SHORT_WAIT);
 
         assert!(status.success(), "stderr: {stderr}");
+
+        if let Some(reason) = reason {
+            assert!(
+                stderr.lines().any(|line| line == reason),
+                "stderr: {stderr}"
+            );
+        }
     }
 }
 
@@ -634,7 +655,7 @@ fn a_job_over_the_cap_is_rejected() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
-    assert!(stderr.contains("job exceeds 200 bytes"), "stderr: {stderr}");
+    assert!(stderr.contains("job exceeds 128 bytes"), "stderr: {stderr}");
 
     let job = "x".repeat(MAX_JOB_LEN);
     let fresh_dir = tempfile::tempdir().unwrap();
@@ -674,7 +695,7 @@ fn a_job_over_the_cap_is_rejected() {
         "stderr: {stderr}"
     );
     assert!(
-        id.len() <= 256,
+        id.len() <= 165,
         "id is {} bytes; stderr: {stderr}",
         id.len()
     );
@@ -704,13 +725,20 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
     let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
     assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line == "sourcefed-core: plugin-drop:p5-fixture"),
+        "stderr: {stderr}"
+    );
 
     let store = Store::open(dir.path()).unwrap();
+    let key = follow_key();
     let pending_ids: Vec<String> = store
-        .pending(&follow_key())
-        .unwrap_or_default()
-        .iter()
-        .map(|e| e.id().as_str().to_owned())
+        .pending(&key)
+        .into_iter()
+        .flatten()
+        .map(|event| event.id().as_str().to_owned())
         .collect();
 
     drop(store);

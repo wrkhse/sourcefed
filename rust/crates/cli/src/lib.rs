@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use sourcefed_core::{
-    EVENT_BEFORE_TIMEOUT, EventBefore, EventId, ModelError, MonitorConfig,
-    MonitorId, PollEngine, PollInterval, Source, StateStore, StopHandle, Store,
-    SystemClock, TimerSource,
+    EVENT_BEFORE_TIMEOUT, EventBefore, EventId, MonitorConfig, MonitorId,
+    PollEngine, PollInterval, Source, StateStore, StopHandle, Store, SystemClock,
+    TimerSource,
 };
 
 // One input line holds a command and an event ID of at most 256 bytes.
@@ -270,12 +270,9 @@ pub fn apply_input<S: StateStore>(
     Ok(stopped)
 }
 
-/// Longest `--job` whose derived timer ID fits the 256-byte [`EventId`]
-/// bound, even with a nanosecond timestamp.
-///
-/// The monitor ID used as the store key is derived when the job exceeds the
-/// 128-byte [`MonitorId`] limit.
-pub const MAX_JOB_LEN: usize = 200;
+/// Longest --job the monitor id accepts. Its derived timer id stays under
+/// 165 bytes.
+pub const MAX_JOB_LEN: usize = 128;
 
 /// Validates a follow job as non-empty and at most [`MAX_JOB_LEN`] bytes.
 ///
@@ -291,23 +288,6 @@ pub fn parse_job(value: &str) -> Result<String, String> {
     }
 
     Ok(value.to_owned())
-}
-
-// Hashes a job into a bounded, deterministic store key when MonitorId::new
-// rejects it, leaving ordinary jobs under their familiar key.
-fn follow_monitor_id(job: &str) -> Result<MonitorId, ModelError> {
-    if let Ok(id) = MonitorId::new(job.to_owned()) {
-        return Ok(id);
-    }
-
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-
-    for byte in job.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-
-    MonitorId::new(format!("follow-{hash:016x}"))
 }
 
 /// Builds the poll engine the binary drives, with no pre-commit hook.
@@ -332,7 +312,7 @@ pub fn engine_with_hook(
     state_dir: &Path,
     before: Option<Arc<dyn EventBefore>>,
 ) -> Result<PollEngine, Box<dyn Error>> {
-    let id = follow_monitor_id(&job)?;
+    let id = MonitorId::new(job.clone())?;
     let source = TimerSource::new(job, every)?;
     let config = MonitorConfig {
         id,
@@ -1538,33 +1518,22 @@ mod job_tests {
     }
 
     #[test]
-    fn a_short_job_keeps_its_monitor_id() {
-        let id = follow_monitor_id("deploy").unwrap();
-
-        assert_eq!(id.as_str(), "deploy");
-    }
-
-    #[test]
-    fn a_long_job_gets_a_bounded_monitor_id() {
-        let long = "x".repeat(MAX_JOB_LEN);
-        let other = "y".repeat(MAX_JOB_LEN);
-        let id = follow_monitor_id(&long).unwrap();
-        let again = follow_monitor_id(&long).unwrap();
-        let different = follow_monitor_id(&other).unwrap();
-
-        assert!(id.as_str().len() <= 128);
-        assert!(id.as_str().starts_with("follow-"));
-        assert_eq!(id, again);
-        assert_ne!(id, different);
-    }
-
-    #[test]
-    fn a_long_job_builds_an_engine() {
+    fn a_max_length_job_builds_an_engine() {
         let dir = tempfile::tempdir().unwrap();
         let long = "x".repeat(MAX_JOB_LEN);
 
         let engine = engine_with_hook(long, 1, dir.path(), None);
 
         engine.unwrap();
+    }
+
+    #[test]
+    fn a_job_cap_is_the_boundary() {
+        let at = "x".repeat(MAX_JOB_LEN);
+        let over = "x".repeat(MAX_JOB_LEN.saturating_add(1));
+
+        assert_eq!(parse_job(&at), Ok(at.clone()));
+
+        assert_eq!(parse_job(&over), Err("job exceeds 128 bytes".to_owned()));
     }
 }

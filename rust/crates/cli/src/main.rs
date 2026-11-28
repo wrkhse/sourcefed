@@ -7,11 +7,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
+#[cfg(unix)]
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use sourcefed_cli::{Inputs, ReaderState, input_channel, parse_job, read_input};
 #[cfg(unix)]
-use sourcefed_core::FramedEventBefore;
+use sourcefed_core::{BeforeVerdict, Event, FramedEventBefore};
 use sourcefed_core::{EngineState, EventBefore, EventId, PollEngine};
 
 #[derive(Parser)]
@@ -61,6 +63,34 @@ struct Follow {
     event_before_plugin: Option<String>,
 }
 
+#[cfg(unix)]
+struct ReportingHook {
+    inner: FramedEventBefore,
+}
+
+#[cfg(unix)]
+impl EventBefore for ReportingHook {
+    fn verdict(
+        &self,
+        event: &Event,
+        budget: Duration,
+    ) -> Result<BeforeVerdict, String> {
+        match self.inner.verdict(event, budget) {
+            Ok(BeforeVerdict::Drop { reason }) => {
+                eprintln!("sourcefed-core: {reason}");
+
+                Ok(BeforeVerdict::Drop { reason })
+            }
+            Ok(verdict) => Ok(verdict),
+            Err(reason) => {
+                eprintln!("sourcefed-core: {reason}");
+
+                Err(reason)
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let Command::Follow(args) = Cli::parse().command;
 
@@ -80,9 +110,9 @@ fn follow(args: Follow) -> Result<(), Box<dyn Error>> {
         args.event_before_socket,
         args.event_before_plugin,
     ) {
-        (Some(socket), Some(plugin)) => {
-            Some(Arc::new(FramedEventBefore::new(socket, plugin)))
-        }
+        (Some(socket), Some(plugin)) => Some(Arc::new(ReportingHook {
+            inner: FramedEventBefore::new(socket, plugin),
+        })),
         (None, None) => None,
         _ => {
             return Err(

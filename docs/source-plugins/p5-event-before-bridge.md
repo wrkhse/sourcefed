@@ -86,9 +86,9 @@ let engine = sourcefed_cli::engine_with_hook(
 options return an error and the build keeps `AllowAll`.
 
 **Structure.** `follow` takes both hook options or neither, and `parse_job` caps
-the job so a derived timer id stays within the 256-byte event-id bound. A job
-longer than the 128-byte monitor-id limit uses a bounded derived id as the
-store key; the event id still carries the full job.
+the job at 128 bytes. Each hook outcome appears on stderr as
+`sourcefed-core: <reason>`: the drop reason on a drop and the named
+`event-before-*` reason on a keep after a failure.
 
 ```rust
 struct Follow {
@@ -100,7 +100,7 @@ struct Follow {
     event_before_plugin: Option<String>,
 }
 
-pub const MAX_JOB_LEN: usize = 200;
+pub const MAX_JOB_LEN: usize = 128;
 
 pub fn parse_job(value: &str) -> Result<String, String>;
 
@@ -128,8 +128,10 @@ against a fake tack daemon on a temporary Unix socket:
 - `the_plugin_name_and_socket_are_required_together` asserts each lone
   option is rejected; the assertion lives once on this page.
 - `an_empty_job_is_rejected` asserts the exact `job is empty` message.
-- `a_job_over_the_cap_is_rejected` asserts a 201-byte `--job` fails before
-  polling and that a 200-byte job emits the exact id for its job and instant.
+- `a_job_over_the_cap_is_rejected` asserts a 129-byte `--job` fails before
+  polling with `job exceeds 128 bytes` and that a 128-byte job emits an id
+  within 165 bytes. The drop and failed-hook tests assert the exact stderr
+  reason lines.
 
 Core tests in `event_before_framed.rs` drive `decide_before` with
 `FramedEventBefore` over the same local-socket harness and assert that every
@@ -160,6 +162,9 @@ them with `session.synthetic`. `acknowledgeEvents` calls a registered
 callback after delivery, and the bridge writes `ack <id>\n` on stdin only
 then.
 
+The bridge checks the job against the same 128-byte cap at
+`monitor.create` and returns `core-follow-job-too-long`; a test asserts a
+129-byte job is refused before any child is spawned.
 The bridge records only acknowledged ids: an unacked replay is emitted again
 and reaches the session; an acked replay is consumed and acked again, which
 matches the daemon's duplicate suppression. An ack sent during shutdown may be
@@ -206,7 +211,7 @@ Bounds, all named in one place:
   line is a corrupt child, rejected as `core-line-too-long` and discarded
   through its newline within a 1 MiB cap.
 - **Ack ids:** the longest emitted id is `timer:<job>:<instant>`. 1a caps
-  `--job` at 200 bytes, so the id stays below 256 bytes even with a
+  `--job` at 128 bytes, so the id stays below 165 bytes even with a
   nanosecond timestamp; the 256-byte ack cap is a backstop for a corrupt
   child. An over-cap id is refused at intake as `core-ack-id-too-long` with
   no delivery, and `ack <id>\n` is at most 261 bytes, within Rust's
