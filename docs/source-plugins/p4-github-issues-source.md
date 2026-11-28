@@ -1,29 +1,42 @@
 # P4: github-issues Luau source
 
-**Status: Planned.** The github-issues source is a plain Luau table in a
-barn stall, filling `author` on each emitted issue event so quiet-bots can drop
-`[bot]` authors. It follows [P3][p3] and waits on tack#23's later PRs and
-barn#72/#74; no code lands until the plan is approved. The [RFC][rfc] tracks
-the work.
-The golden transcripts and real-socket proof wait on tack's hook.
+**Status: Planned.** A github-issues Luau table in a barn stall emits issue and
+comment events carrying `author`, `body` and `kind`. sourcefed#151's framed
+`eventBefore` client carries each event to tack's daemon, which calls the
+chauffeur triage stall. [chauffeur#92][chauffeur92]'s `triage` rule denies
+empty bodies and known bots, asks on missing or unlisted `[bot]` authors, and
+allows a person's comment. No code lands until the plan is approved. The
+[RFC][rfc] tracks the work.
+
+The prerequisites are on main: sourcefed#151 added `FramedEventBefore` and the
+git-pinned `tack_protocol` client; tack#23 PR1-PR4 put the hook registry and
+daemon dispatch on tack main; [barn#72][barn72], [barn#74][barn74] and
+[barn#83][barn83] landed the bounded hook-table engine, tack hook decoding and
+stall-originated control frames at barn rev
+`95065f654e109de8153cf97643047be438f485b0`. The local
+`sources/github-issues` draft is untested and unpublished.
 
 ## You can
 
 Watch a GitHub issue collection and receive its issue events with `author`
-filled. One `[bot]` issue is dropped by quiet-bots before reaching an agent
-session, while a human issue is delivered.
+filled. A new comment on a watched issue arrives as an `issue.comment` event
+with its `author`, `body` and `kind`. Before the event is stored, tack's
+daemon calls the chauffeur stall: an empty or whitespace-only body and a known
+bot comment are dropped, a missing or unlisted `[bot]` author is annotated for
+review, and a person's comment is annotated and delivered to an agent session.
 
-## The path of an issue
+## The path of a comment
 
 ```mermaid
 flowchart LR
-    GitHub["GitHub issues API"] --> Source["github-issues Luau table<br/>barn stall"]
-    Source -->|"ctx.emit with author"| Core["sourcefed core<br/>eventBefore hook"]
-    Core -->|"framed eventBefore"| Daemon["tack daemon"]
-    Daemon -->|"stall call"| Stall["quiet-bots Luau stall"]
-    Stall -->|"BeforeVerdict"| Daemon
-    Daemon -->|"reply"| Core
-    Core -->|"delivery"| Session["agent session"]
+    GitHub["GitHub issues API + issue_comment webhook"] --> Source["github-issues Luau table<br/>barn stall"]
+    Source -->|"ctx.emit: author, body, kind"| Core["sourcefed core<br/>PollEngine + FramedEventBefore"]
+    Core -->|"Request::Hook eventBefore"| Daemon["tack daemon"]
+    Daemon -->|"framed stall call"| Stall["barn stall<br/>chauffeur triage plugin"]
+    Stall -->|"deny / allow / ask"| Daemon
+    Daemon -->|"Reply::Hook"| Core
+    Core -->|"drop: id seen; keep: annotated JSON line"| Bridge["sourcefed TS bridge"]
+    Bridge -->|"session.synthetic"| Session["agent session"]
 ```
 
 ## Parts
@@ -31,73 +44,107 @@ flowchart LR
 ### 1. Luau source table
 
 The github-issues source is a plain Luau table in a barn stall. It declares a
-poll trigger and an `http` need that the host grants, and emits issue events
-carrying `author`. The cursor bound is an open question in [P3][p3].
+poll trigger and an `http` need the host grants, emits issue events carrying
+`author`, and emits `issue.comment` events carrying `author`, `body` and
+`kind`. The emit shape and cursor bound are decided in this page's
+[Decided](#decided) table. The host-shape comments in the draft record
+assumptions about `ctx.emit`, `ctx.state`, `ctx.input.repo` and the granted
+`http` argument; the runner is barn's Luau sandbox at the pinned rev.
 
-Files: `sources/github-issues/plugin.luau`, its recorded fixtures, and the
-golden transcript tests under `sources/github-issues/fixtures/`.
+Files: `sources/github-issues/plugin.luau`, its recorded fixtures, and golden
+transcript tests under `sources/github-issues/fixtures/`.
 
 ```luau
 ctx.emit({
-    kind = "issueLabeled",
-    author = issue.user.login,
-    …
+    id = "issue.comment:" .. repo .. "#" .. tostring(number)
+        .. ":" .. tostring(commentId),
+    kind = "issue.comment",
+    author = comment.user.login,
+    body = comment.body,
+    subject = { repo = repo, number = number, commentId = commentId },
+    at = comment.created_at,
 })
 ```
 
-**Verified by** golden transcript tests over recorded GitHub issue payloads.
+**Verified by** golden transcript tests over recorded GitHub issue and comment
+payloads, including the cursor bound, run in CI. sourcefed CI runs no Luau on
+this tree; the runner location is decided before code lands.
 
-### 2. Dependencies
+### 2. Dependencies and the real path
 
-The table uses hook tables, grants and the contract version from tack#23's
-later PRs and runs in a barn stall from barn#72/#74. tack#20 owns the stall
-loader; barn owns the startup and bounded-call tests. sourcefed never launches
-barn and passes no names to the loader.
+The table uses barn-luau's bounded hook-table engine and tack's hook wire. barn
+runs the stall under `barn-exec` with a grant; tack's daemon registers the
+`eventBefore` hook and dispatches it over one NDJSON socket. sourcefed's
+git-pinned client writes `Request::Hook` and reads `Reply::Hook`; sourcefed
+never launches barn and passes no names to the stall loader.
 
-Files: none in this repo.
+Files: none in this repo for barn or tack. sourcefed's client is
+`rust/crates/core/src/event_before_framed.rs` (#151), and the wire shape is in
+the framed client page ([P3][p3]).
 
-**Verified by** tack#20 and barn's own tests.
+**Verified by** barn's and tack's own CI at the pinned revs, and sourcefed#151's
+framed client tests for the wire, verdict mapping and bounded failure reasons.
 
-### 3. Author through eventBefore
+### 3. Comment events into chauffeur triage
 
-Each issue carries `author`, so [P3][p3]'s framed client sends it to the tack
-daemon hook (the [P2][p2] `eventBefore` seam) and quiet-bots drops names
-ending in `[bot]`.
+The comment event's `author`, `body` and `kind` reach the chauffeur stall in
+the hook input. The stall's plugin builds one judgment request with
+`hook = "sourcefed.event"` and a subject of `{ author, body, kind }`. The
+[chauffeur#92][chauffeur92] `triage` rule reads `body` and `author` in this
+order:
 
-Files: the source table and the framed client's local socket tests in
-`rust/crates/core/src/event_before_framed.rs`.
+| Body and author                                                                | Outcome  | Event after the verdict                          |
+| ------------------------------------------------------------------------------ | -------- | ------------------------------------------------ |
+| Empty or whitespace-only body                                                  | `deny`   | Dropped; id seen, nothing delivered              |
+| `github-actions[bot]` or `dependabot[bot]`, ignoring ASCII case                | `deny`   | Dropped; id seen                                 |
+| Missing author, or a lowercase name ending in `[bot]`                          | `ask`    | Kept with `chauffeurOutcome = ask` for review    |
+| Any other author with a non-empty body                                         | `allow`  | Kept with `chauffeurOutcome = allow`             |
 
-Usage: the quiet-bots `eventBefore` hook from #56.
+The plugin maps `deny` to `ctx.drop()` (wire `drop`), and `allow` or `ask`
+to a bounded annotation. A timeout, a busy hook, a decode error or a stalled
+call keeps the event with a named reason: event hooks never drop on failure.
+Wire `drop` carries no reason, so sourcefed records `plugin-drop:<plugin>`.
 
-```luau
-eventBefore = function(event)
-    if string.find(event.author or "", "%[bot%]") then
-        return { drop = true }
-    end
-end,
-```
+Files: none in this repo; the triage rule and stall plugin belong to
+[chauffeur#92][chauffeur92].
 
-tack's wire `drop` carries no reason, so sourcefed maps it to
-`Drop { reason = "plugin-drop:quiet-bots" }`.
-
-**Verified by** the joint tack#23 PR4 proof over a real socket with a barn
-stall.
+**Verified by** chauffeur#92's CLI harness and stall callback judging the same
+fixture through one engine, and its CI running the empty-body and Dependabot
+drops on real comments once this source lands.
 
 ## Decided
 
-Open questions for this slice live in [P3][p3]: the emit shape and the cursor
-bound.
+| Choice            | Decision                                                                                                                                                                                        | By         | When       |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ---------- |
+| Port order        | [#56][rfc] places this port at P4, after P3.                                                                                                                                                    | owner      | 2026-11-28 |
+| Emit shape        | `id = "github-issues:<repo>#<number>:<updated_at>"`, `kind = "issueLabeled"`, `subject = { repo, number }`, `author = issue.user.login`, `summary = issue.title`, `at = issue.updated_at` | supervisor | 2026-11-28 |
+| Cursor bound      | Bound `ctx.state.cursor` at sourcefed's `MAX_POSITION_LEN`, through the `MAX_POSITION_LEN` constant in `sources/github-issues/plugin.luau`.                                                   | supervisor | 2026-11-28 |
+| Barn path         | The table runs in a barn stall at rev `95065f654e109de8153cf97643047be438f485b0`; sourcefed never launches barn and passes no names to the loader.                                            | owner      | 2026-11-28 |
+| Triage verdicts   | chauffeur#92's `triage`: deny an empty body and a known bot, ask a missing or unlisted `[bot]` author, allow a person with a body. Deny drops; allow and ask annotate and keep.               | supervisor | 2026-11-28 |
+| Event hook errors | Timeout, busy, decode error or stalled call keeps the event with a named reason; deny-on-failure belongs to tool hooks.                                                                         | supervisor | 2026-11-28 |
 
-| Choice     | Decision                                     |
-| ---------- | -------------------------------------------- |
-| Port order | [#56][rfc] places this port at P4, after P3. |
+This is an untested local draft. barn#74 landed hook-table decoding, not a
+source fixture harness, and sourcefed CI runs no Luau. The host-shape comments
+in `sources/github-issues/plugin.luau` are recorded assumptions, not a merged
+host contract. Executable proof waits on the decided runner location.
 
 ## End to end
 
-The single joint proof is owned with tack#23 PR4 and hosted in tack's CI.
-sourcefed supplies the source table and client. A bot issue is dropped, a
-non-bot issue is annotated with its fields, and assertion runs in that one job.
+The comment proof runs in [chauffeur#92][chauffeur92]'s CI, the consumer of the
+flow: barn and tack are pinned by rev, sourcefed supplies the Luau table and
+the framed client, and chauffeur supplies the stall and its triage rule. A
+real comment with an empty body and a Dependabot comment are dropped with their
+ids seen; a person's comment is annotated with `chauffeurOutcome = allow` and
+delivered through the TS bridge to an agent session; a missing or unlisted
+`[bot]` author is annotated for review. A broken hook keeps the event with a
+named reason. The CLI harness judges the same fixture and the verdicts agree.
 
-[p2]: p2-event-before.md
+Every proof runs in CI. No test, mutant or process-handling run happens on the
+host, and no new dependency is added without the owner's approval.
+
 [p3]: p3-framed-client.md
+[barn72]: https://github.com/wrkhse/barn/issues/72
+[barn74]: https://github.com/wrkhse/barn/issues/74
+[barn83]: https://github.com/wrkhse/barn/issues/83
+[chauffeur92]: https://github.com/wrkhse/chauffeur/issues/92
 [rfc]: https://github.com/wrkhse/sourcefed/issues/56
