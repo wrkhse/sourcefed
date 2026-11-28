@@ -235,7 +235,7 @@ try {
     "the drop child never consulted the hook twice",
   );
   assertEqual(
-    await within(droppedEvent, 2_000),
+    await within(droppedEvent, EVENT_LIMIT_MS),
     false,
     "a dropped firing reaches no subscriber",
   );

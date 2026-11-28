@@ -28,6 +28,12 @@ if (process.env.SOURCEFED_CORE_FOLLOW_BIN)
 
 export const SOURCE_TYPES = Object.keys(SOURCE_MAP) as [string, ...string[]];
 
+export const SOURCE_UNAVAILABLE: Record<string, string> = Object.create(
+  null,
+) as Record<string, string>;
+if (!process.env.SOURCEFED_CORE_FOLLOW_BIN)
+  SOURCE_UNAVAILABLE["core-follow"] = "core-follow-not-configured";
+
 export function sourceDefinition(source: MonitorSource): Monitor<any> {
   return SOURCE_MAP[source.type as keyof typeof SOURCE_MAP];
 }

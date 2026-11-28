@@ -3,17 +3,18 @@ import {
   JsonMonitorStore,
   MonitorRuntime,
   notifyAck,
+  notifyClose,
   type MonitorEventQueue,
   type MonitorRecord,
   type MonitorStore,
   type MonitorTarget,
   type QueuedMonitorEvent,
 } from "@sourcefed/core";
-import { closeCoreFollow } from "@sourcefed/provider-core-follow";
 import {
   isSource,
   SOURCE_MAP,
   SOURCE_TYPES,
+  SOURCE_UNAVAILABLE,
   sourceDefinition,
   sourceForInput,
   sourceForWebhookPath,
@@ -114,10 +115,7 @@ export class SourcefedDaemon {
       const settled = await this.runtime.stop();
 
       const monitors = await this.service.list();
-      for (const monitor of monitors) {
-        if (monitor.source.type === "core-follow")
-          await closeCoreFollow(monitor.id);
-      }
+      for (const monitor of monitors) await notifyClose(monitor.id);
 
       if (!settled) {
         console.warn(
@@ -147,11 +145,8 @@ export class SourcefedDaemon {
     target: MonitorTarget,
     input: DaemonCreateInput,
   ): Promise<DaemonResult> {
-    if (
-      input.sourceType === "core-follow" &&
-      !process.env.SOURCEFED_CORE_FOLLOW_BIN
-    )
-      return { ok: false, error: "core-follow-not-configured" };
+    const unavailable = SOURCE_UNAVAILABLE[input.sourceType];
+    if (unavailable) return { ok: false, error: unavailable };
 
     if (!(input.sourceType in SOURCE_MAP))
       return {
@@ -221,7 +216,7 @@ export class SourcefedDaemon {
       };
     const stopped = await this.service.stop(id);
     if ("error" in stopped) return { ok: false, error: stopped.error };
-    await closeCoreFollow(id);
+    await notifyClose(id);
     await this.purgeMonitorEvents(monitor.target, id);
     // With nothing queued the purge drops nothing, so an ended record would outlive its stop.
     await this.removeDrainedEnded(monitor.target);
@@ -251,7 +246,7 @@ export class SourcefedDaemon {
         error: `monitor ${id} was not found for this target`,
       };
     await this.service.remove(id);
-    await closeCoreFollow(id);
+    await notifyClose(id);
     await this.purgeMonitorEvents(monitor.target, id);
     const key = targetKey(monitor.target);
     const ledger = this.admitted.get(key);

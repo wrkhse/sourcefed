@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   registerAckHandler,
+  registerCloseHandler,
   toMonitorEvent,
   type EventSubject,
   type MonitorEvent,
@@ -68,6 +69,7 @@ type Runner = {
   lastLineAt: number;
   stopped: boolean;
   unregister: () => void;
+  unregisterClose: () => void;
   timer?: Promise<void>;
   killed: boolean;
   exited: boolean;
@@ -300,7 +302,7 @@ function appendStderr(runner: Runner, chunk: string | Buffer): void {
     text.length > STDERR_TAIL_BYTES ? text.slice(-STDERR_TAIL_BYTES) : text;
   runner.lastLineAt = runner.context.now().getTime();
 
-  for (const raw of incoming.split("\n")) {
+  for (const raw of runner.stderr.split("\n")) {
     const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     const match = ACK_CONFIRMED.exec(line);
     if (!match) continue;
@@ -457,6 +459,7 @@ function createRunner(
     lastLineAt: context.now().getTime(),
     stopped: false,
     unregister: () => {},
+    unregisterClose: () => {},
     acked: new Set<string>(),
     ackOrder: [],
     exited: true,
@@ -470,6 +473,11 @@ function createRunner(
   };
   const unregister = registerAckHandler(context.monitorId, runner.ack);
   runner.unregister = typeof unregister === "function" ? unregister : () => {};
+  const unregisterClose = registerCloseHandler(context.monitorId, () => {
+    closeCoreFollow(context.monitorId);
+  });
+  runner.unregisterClose =
+    typeof unregisterClose === "function" ? unregisterClose : () => {};
   const key = coreFollowSourceKey(context.source);
   let ids = sourceIndex.get(key);
   if (!ids) {
@@ -556,6 +564,7 @@ export async function closeCoreFollow(
   await reap(runner, resolveDeps(deps));
   if (runner.timer) await runner.timer;
   runner.unregister();
+  runner.unregisterClose();
   runners.delete(monitorId);
   const key = coreFollowSourceKey(runner.context.source);
   const ids = sourceIndex.get(key);
