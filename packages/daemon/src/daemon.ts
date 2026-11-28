@@ -9,6 +9,7 @@ import {
   type MonitorTarget,
   type QueuedMonitorEvent,
 } from "@sourcefed/core";
+import { closeCoreFollow } from "@sourcefed/provider-core-follow";
 import {
   isSource,
   SOURCE_MAP,
@@ -112,6 +113,12 @@ export class SourcefedDaemon {
     try {
       const settled = await this.runtime.stop();
 
+      const monitors = await this.service.list();
+      for (const monitor of monitors) {
+        if (monitor.source.type === "core-follow")
+          await closeCoreFollow(monitor.id);
+      }
+
       if (!settled) {
         console.warn(
           "[sourcefed] monitor ticks still in flight; keeping exclusive ownership of the state directory",
@@ -214,6 +221,7 @@ export class SourcefedDaemon {
       };
     const stopped = await this.service.stop(id);
     if ("error" in stopped) return { ok: false, error: stopped.error };
+    await closeCoreFollow(id);
     await this.purgeMonitorEvents(monitor.target, id);
     // With nothing queued the purge drops nothing, so an ended record would outlive its stop.
     await this.removeDrainedEnded(monitor.target);
@@ -243,6 +251,7 @@ export class SourcefedDaemon {
         error: `monitor ${id} was not found for this target`,
       };
     await this.service.remove(id);
+    await closeCoreFollow(id);
     await this.purgeMonitorEvents(monitor.target, id);
     const key = targetKey(monitor.target);
     const ledger = this.admitted.get(key);

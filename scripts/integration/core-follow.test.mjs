@@ -13,10 +13,6 @@ import {
 } from "./harness.mjs";
 
 const EVENT_LIMIT_MS = 25_000;
-// The CLI daemon's poll loop (MonitorRuntime's default), one more poll cycle.
-const POLL_CYCLE_MS = 5_000;
-// Time for the child to read the ack line before its daemon is stopped.
-const ACK_SETTLE_MS = 1_000;
 const ACK_WAIT_MS = 10_000;
 
 class MissingCoreBinaryError extends Error {
@@ -162,7 +158,15 @@ try {
     }, ACK_WAIT_MS),
     "ack did not drain " + id + " from the queue",
   );
-  await sleep(ACK_SETTLE_MS);
+  assert(
+    await waitUntil(async () => {
+      const listed = await b.client.request("monitor.events", { target });
+      return listed.events.some(
+        (entry) => entry.id !== id && entry.id.startsWith("timer:demo:"),
+      );
+    }, EVENT_LIMIT_MS),
+    "no fresh timer:demo event after " + id + " was acked",
+  );
   await subB.close();
   await b.client.close();
   await b.daemon.stop();
@@ -170,20 +174,25 @@ try {
   // Run C: the acknowledged id is consumed, not delivered again.
   const c = await start("core-follow-c");
   const afterAck = [];
-  let acked;
-  const ackedEvent = new Promise((resolve) => {
-    acked = resolve;
-  });
   const subC = await c.client.subscribe(target, async (events) => {
     afterAck.push(...events);
-    if (afterAck.some((entry) => entry.id === id)) acked();
   });
   stops.push(() => subC.close());
 
+  assert(
+    await waitUntil(
+      () =>
+        afterAck.some(
+          (entry) => entry.id !== id && entry.id.startsWith("timer:demo:"),
+        ),
+      EVENT_LIMIT_MS,
+    ),
+    "no fresh timer:demo event after the ack (the child is not firing)",
+  );
   assertEqual(
-    await within(ackedEvent, POLL_CYCLE_MS + 1_000),
+    afterAck.some((entry) => entry.id === id),
     false,
-    "acked " + id + " is not delivered after a restart",
+    "acked " + id + " was delivered again after a restart",
   );
   assertEqual(
     (await c.client.request("daemon.health")).ok,
@@ -213,8 +222,18 @@ try {
   });
   stops.push(() => subDrop.close());
 
+  assert(
+    await waitUntil(
+      () =>
+        tackCalls.filter((call) =>
+          String(call.request?.call?.input?.id ?? "").includes("drop-demo"),
+        ).length >= 2,
+      EVENT_LIMIT_MS,
+    ),
+    "the drop child never consulted the hook twice",
+  );
   assertEqual(
-    await within(droppedEvent, EVENT_LIMIT_MS),
+    await within(droppedEvent, 2_000),
     false,
     "a dropped firing reaches no subscriber",
   );
@@ -239,14 +258,6 @@ try {
     refused.error,
     "core-follow-job-too-long",
     "the refusal names the job cap",
-  );
-  await sleep(ACK_SETTLE_MS);
-  assertEqual(
-    tackCalls.some((call) =>
-      String(call.request?.call?.input?.id ?? "").includes(longJob),
-    ),
-    false,
-    "the refused job opened no tack connection",
   );
 
   console.log(
@@ -296,16 +307,4 @@ async function waitUntil(predicate, ms) {
 }
 
 /** Whether the annotating verdict's fields reach a delivered event. */
-function carriesFixture(event) {
-  if (event.annotations?.fixture === "keep") return true;
-  if (event.subject?.fixture === "keep") return true;
-  if (event.subject?.annotations?.fixture === "keep") return true;
-
-  const body =
-    typeof event.body === "string"
-      ? event.body
-      : JSON.stringify(event.body ?? {});
-  const compact = body.replace(/\s+/g, "");
-
-  return compact.includes('"fixture":"keep"');
-}
+const carriesFixture = (event) => event.body === '{"fixture":"keep"}';

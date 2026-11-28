@@ -35,7 +35,10 @@ type ResolvedDeps = Required<CoreFollowDeps>;
 
 type FollowChild = {
   pid?: number;
-  stdin: { write(chunk: string): unknown } | null;
+  stdin: {
+    write(chunk: string): unknown;
+    on?(event: "error", listener: (error: unknown) => void): unknown;
+  } | null;
   stdout: {
     on(event: "data", listener: (chunk: string | Buffer) => void): unknown;
   };
@@ -55,6 +58,8 @@ type Runner = {
   stderr: string;
   linesSeen: number;
   healthy: boolean;
+  restartLimited: boolean;
+  refusals: Set<string>;
   backoffCount: number;
   lastLineAt: number;
   stopped: boolean;
@@ -63,14 +68,16 @@ type Runner = {
   killed: boolean;
   exited: boolean;
   acked: Set<string>;
-  waiters: Set<() => void>;
+  waiters: Set<(exited: boolean) => void>;
   writes: Promise<void>;
   context: SourceContext<CoreFollowSource>;
   ack: (ids: string[]) => Promise<void>;
 };
 
 const RUNNERS = Symbol.for("sourcefed.core-follow.runners");
-const restartLimited = new Set<string>();
+// detail(source) cannot see monitorId, so the LABEL is shared by monitors with
+// identical job+every; state and respawn stay per monitorId.
+const sourceIndex = new Map<string, Set<string>>();
 
 function registry(): Map<string, Runner> {
   const store = globalThis as unknown as Record<symbol, unknown>;
@@ -82,13 +89,40 @@ function registry(): Map<string, Runner> {
   return runners as Map<string, Runner>;
 }
 
-function sourceKey(source: CoreFollowSource): string {
+export function coreFollowSourceKey(source: CoreFollowSource): string {
   return `core-follow:${source.job}:${source.every}`;
 }
 
-/** Whether this source has hit five abnormal restarts in a row. */
-export function restartLimitFor(source: CoreFollowSource): boolean {
-  return restartLimited.has(sourceKey(source));
+/** Whether this monitor has hit five abnormal restarts in a row. */
+export function restartLimitFor(monitorId: string): boolean {
+  return registry().get(monitorId)?.restartLimited ?? false;
+}
+
+/** Whether any monitor sharing this label key is at the restart limit. */
+export function restartLimitLabelFor(key: string): boolean {
+  const ids = sourceIndex.get(key);
+  if (!ids) return false;
+  for (const id of ids) {
+    if (registry().get(id)?.restartLimited) return true;
+  }
+  return false;
+}
+
+/** The monitor ids currently running under this source key. */
+export function coreFollowRunnerIds(): string[] {
+  return [...registry().keys()];
+}
+
+/** The sorted union of refusal reasons across monitors sharing this key. */
+export function coreFollowRefusalsFor(key: string): string[] {
+  const refusals = new Set<string>();
+  const ids = sourceIndex.get(key);
+  if (!ids) return [];
+  for (const id of ids) {
+    for (const reason of registry().get(id)?.refusals ?? [])
+      refusals.add(reason);
+  }
+  return [...refusals].sort();
 }
 
 /** Two firing periods plus a margin of scheduling jitter. */
@@ -127,6 +161,7 @@ export function parseCoreLine(
   line: string,
   source: CoreFollowSource,
   now: () => Date,
+  onRefusal?: (reason: string) => void,
 ): MonitorEvent | undefined {
   let parsed: unknown;
   try {
@@ -139,6 +174,7 @@ export function parseCoreLine(
 
   const id = typeof raw.id === "string" ? raw.id : undefined;
   if (id !== undefined && Buffer.byteLength(id, "utf8") > MAX_ACK_ID_BYTES) {
+    onRefusal?.("core-ack-id-too-long");
     console.warn("core-ack-id-too-long");
     return undefined;
   }
@@ -152,6 +188,16 @@ export function parseCoreLine(
   const event: SourceEvent = { kind, at, summary, actionable };
   if (id !== undefined) event.id = id;
   if (raw.subject !== undefined) event.subject = raw.subject as EventSubject;
+
+  const annotations = raw.annotations;
+  if (
+    annotations !== null &&
+    typeof annotations === "object" &&
+    Object.keys(annotations).length <= 32 &&
+    Object.values(annotations).every((value) => typeof value === "string")
+  ) {
+    event.body = JSON.stringify(annotations);
+  }
 
   return toMonitorEvent(event, source);
 }
@@ -194,6 +240,7 @@ function appendStdout(runner: Runner, chunk: string | Buffer): void {
     }
     const line = runner.buffer.slice(search, newline);
     if (Buffer.byteLength(line, "utf8") > MAX_CORE_LINE_BYTES) {
+      runner.refusals.add("core-line-too-long");
       console.warn("core-line-too-long");
     } else {
       kept += line + "\n";
@@ -207,6 +254,7 @@ function appendStderr(runner: Runner, chunk: string | Buffer): void {
   const text = runner.stderr + chunk.toString("utf8");
   runner.stderr =
     text.length > STDERR_TAIL_BYTES ? text.slice(-STDERR_TAIL_BYTES) : text;
+  runner.lastLineAt = runner.context.now().getTime();
 }
 
 function settle(
@@ -256,7 +304,7 @@ async function reap(runner: Runner, deps: ResolvedDeps): Promise<void> {
 function onExit(runner: Runner, deps: ResolvedDeps, code: number | null): void {
   if (runner.exited) return;
   runner.exited = true;
-  for (const waiter of [...runner.waiters]) waiter();
+  for (const waiter of [...runner.waiters]) waiter(runner.exited);
   runner.waiters.clear();
   if (runner.stopped) return;
 
@@ -276,13 +324,14 @@ async function restart(
 ): Promise<void> {
   if (clean && runner.stderr.includes(FOLLOW_COMPLETE)) {
     runner.backoffCount = 0;
+    runner.restartLimited = false;
   } else {
     runner.backoffCount = Math.min(
       runner.backoffCount + 1,
       MAX_BACKOFF_COUNT + 1,
     );
     if (runner.backoffCount >= MAX_BACKOFF_COUNT) {
-      restartLimited.add(sourceKey(runner.context.source));
+      runner.restartLimited = true;
     }
     const index = Math.min(runner.backoffCount - 1, BACKOFF_MS.length - 1);
     await deps.sleep(BACKOFF_MS[index]);
@@ -321,6 +370,9 @@ function spawnChild(runner: Runner, deps: ResolvedDeps): void {
     { detached: true, stdio: "pipe", env: process.env },
   ) as unknown as FollowChild;
   runner.child = child;
+  // An EPIPE after the child dies must not become an unhandled error event.
+  if (child.stdin && typeof child.stdin.on === "function")
+    child.stdin.on("error", () => {});
   runner.exited = false;
   runner.killed = false;
   runner.buffer = "";
@@ -343,6 +395,8 @@ function createRunner(
     stderr: "",
     linesSeen: 0,
     healthy: false,
+    restartLimited: false,
+    refusals: new Set<string>(),
     backoffCount: 0,
     lastLineAt: context.now().getTime(),
     stopped: false,
@@ -350,7 +404,7 @@ function createRunner(
     acked: new Set<string>(),
     exited: true,
     killed: false,
-    waiters: new Set<() => void>(),
+    waiters: new Set<(exited: boolean) => void>(),
     writes: Promise.resolve(),
     context,
     ack: async (ids) => {
@@ -359,6 +413,13 @@ function createRunner(
   };
   const unregister = registerAckHandler(context.monitorId, runner.ack);
   runner.unregister = typeof unregister === "function" ? unregister : () => {};
+  const key = coreFollowSourceKey(context.source);
+  let ids = sourceIndex.get(key);
+  if (!ids) {
+    ids = new Set<string>();
+    sourceIndex.set(key, ids);
+  }
+  ids.add(context.monitorId);
   spawnChild(runner, deps);
   return runner;
 }
@@ -389,14 +450,16 @@ export async function pollCoreFollow(
 
   const events: MonitorEvent[] = [];
   for (const line of lines) {
-    const event = parseCoreLine(line, context.source, context.now);
+    const event = parseCoreLine(line, context.source, context.now, (reason) =>
+      runner.refusals.add(reason),
+    );
     if (!event) continue;
 
     runner.linesSeen += 1;
     runner.healthy = true;
     runner.lastLineAt = context.now().getTime();
     runner.backoffCount = 0;
-    restartLimited.delete(sourceKey(context.source));
+    runner.restartLimited = false;
 
     if (event.id && runner.acked.has(event.id)) {
       writeAck(runner, event.id);
@@ -431,4 +494,9 @@ export async function closeCoreFollow(
   if (runner.timer) await runner.timer;
   runner.unregister();
   runners.delete(monitorId);
+  const key = coreFollowSourceKey(runner.context.source);
+  const ids = sourceIndex.get(key);
+  if (!ids) return;
+  ids.delete(monitorId);
+  if (ids.size === 0) sourceIndex.delete(key);
 }

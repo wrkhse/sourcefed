@@ -1,9 +1,11 @@
 import * as v from "valibot";
 import { defineSource, type SourceDefinition } from "@sourcefed/sdk";
 import {
+  coreFollowRefusalsFor,
+  coreFollowSourceKey,
   pollCoreFollow,
-  restartLimitFor,
   RESTART_LIMIT_DETAIL,
+  restartLimitLabelFor,
 } from "./poll.ts";
 import {
   CoreFollowSourceSchema,
@@ -44,8 +46,13 @@ export const coreFollowSource: SourceDefinition<CoreFollowSource> = {
   },
   key: (source) => `core-follow:${source.job}:${source.every}`,
   label: (source) => source.job,
-  detail: (source) =>
-    restartLimitFor(source) ? RESTART_LIMIT_DETAIL : `every ${source.every}s`,
+  detail: (source) => {
+    const key = coreFollowSourceKey(source);
+    const parts = ["every " + source.every + "s"];
+    if (restartLimitLabelFor(key)) parts.push(RESTART_LIMIT_DETAIL);
+    parts.push(...coreFollowRefusalsFor(key));
+    return parts.join(" · ");
+  },
   describe: (source) => `Core follow ${source.job} (every ${source.every}s)`,
   icon: "󰐅",
   defaultPollIntervalSec: 15,

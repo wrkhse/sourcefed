@@ -12,9 +12,7 @@ import { SlackMonitor } from "@sourcefed/provider-slack";
 import { TimerMonitor } from "@sourcefed/provider-timer";
 import { YabMonitor } from "@sourcefed/provider-yab";
 
-const configured = Boolean(process.env.SOURCEFED_CORE_FOLLOW_BIN);
-
-export const SOURCE_MAP = {
+export const SOURCE_MAP: Record<string, Monitor<any>> = {
   jira: JiraMonitor,
   "jira-query": JiraQueryMonitor,
   github: GithubMonitor,
@@ -23,8 +21,10 @@ export const SOURCE_MAP = {
   yab: YabMonitor,
   schedule: ScheduleMonitor,
   timer: TimerMonitor,
-  ...(configured ? { "core-follow": CoreFollowMonitor } : {}),
 };
+
+if (process.env.SOURCEFED_CORE_FOLLOW_BIN)
+  SOURCE_MAP["core-follow"] = CoreFollowMonitor;
 
 export const SOURCE_TYPES = Object.keys(SOURCE_MAP) as [string, ...string[]];
 
