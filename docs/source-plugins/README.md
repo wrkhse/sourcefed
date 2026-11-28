@@ -17,6 +17,9 @@ receives their webhooks, then deduplicates, triages and delivers their events.
   and barn's engine.
 - [P4: github-issues Luau source][p4], planned: a Luau source table in a barn
   stall with author filled so quiet-bots can drop [bot] events; follows P3.
+- [P5: eventBefore caller + delivery bridge][p5], planned: `sourcefed-core follow`
+  calls the framed hook and a thin TS bridge feeds its events to a session;
+  follows P3.
 
 Planned source and plugin work is in the [source and plugin API RFC][rfc]; the
 closed [#31][archive] records the migration scope.
@@ -26,5 +29,6 @@ closed [#31][archive] records the migration scope.
 [p2]: p2-event-before.md
 [p3]: p3-framed-client.md
 [p4]: p4-github-issues-source.md
+[p5]: p5-event-before-bridge.md
 [rfc]: https://github.com/wrkhse/sourcefed/issues/56
 [archive]: https://github.com/wrkhse/sourcefed/issues/31
