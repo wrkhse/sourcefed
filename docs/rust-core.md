@@ -237,9 +237,14 @@ A hook run passes both options:
 ```sh
 sourcefed-core follow --job deploy --every 5 \
   --state-dir ./state --max-polls 20 \
-  --event-before-socket /run/tackd.sock \
+  --event-before-socket $HOME/.tack/tackd.sock \
   --event-before-plugin chauffeur-triage
 ```
+
+The socket path is absolute and short, its parent directory and the socket
+belong to the process user, the parent is not group- or world-writable, and
+HOME names that user's home; otherwise the hook reports
+`event-before-socket-untrusted` and keeps the event.
 
 **Structure.** The binary has one subcommand.
 

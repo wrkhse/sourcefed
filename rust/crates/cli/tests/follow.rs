@@ -286,11 +286,7 @@ fn serve(
                 let mut reader = BufReader::new(&mut stream);
                 let read = reader.read_until(b'\n', &mut line).unwrap();
 
-                if read == 0 {
-                    // A hook whose deadline expires can drop the stream
-                    // before writing a request. Nothing to verify here.
-                    continue;
-                }
+                assert!(read > 0, "fake daemon saw an empty request");
 
                 serde_json::from_slice::<Value>(&line).unwrap()
             };
@@ -542,7 +538,7 @@ fn a_kept_event_is_printed_with_its_annotations() {
     let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
     assert!(status.success(), "stderr: {stderr}");
-    assert_eq!(ids.first(), Some(&id), "stderr: {stderr}");
+    assert_eq!(ids, [id.clone()], "stderr: {stderr}");
 
     let store = Store::open(dir.path()).unwrap();
     let pending = store.pending(&follow_key()).unwrap();
@@ -598,9 +594,7 @@ fn a_dropped_event_is_seen_but_not_pending() {
         std::env::var_os("HOME"),
         socket
     );
-    let empty_ids: [String; 0] = [];
-
-    assert_ne!(ids, empty_ids, "stderr: {stderr}");
+    assert_eq!(ids.len(), 1, "stderr: {stderr}");
     let id = EventId::new(ids.into_iter().next().unwrap()).unwrap();
 
     assert!(store.is_seen(&key, &id));
