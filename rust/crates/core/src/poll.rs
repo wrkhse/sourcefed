@@ -432,6 +432,10 @@ impl<S: StateStore> PollEngine<S> {
                 return Ok(());
             }
 
+            if self.store.is_seen(&self.key, event.id()) {
+                continue;
+            }
+
             let budget = deadline.saturating_duration_since(Instant::now());
 
             match decide_before(
