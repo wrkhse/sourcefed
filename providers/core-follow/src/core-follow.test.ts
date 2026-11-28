@@ -332,6 +332,31 @@ describe("core-follow bridge", () => {
     }
   });
 
+  test("a_failed_child_spawn_is_reported_and_backs_off", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("spawn-error", clock);
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(...args.map(String));
+    };
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+
+      h.child().emit("error", new Error("spawn failed"));
+
+      await pollCoreFollow(h.context, h.deps);
+
+      assert.equal(warnings.includes("core-follow-spawn-error"), true);
+      assert.equal(h.sleeps.includes(BACKOFF_MS[0]), true);
+      assert.equal(h.calls.length, 2);
+    } finally {
+      console.warn = originalWarn;
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
   test("the_child_gets_only_an_opaque_socket_and_plugin_argument", async () => {
     const clock = { now: new Date("2026-11-29T00:00:00Z") };
     const h = harness("argv", clock);

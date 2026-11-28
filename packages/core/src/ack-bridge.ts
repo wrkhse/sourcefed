@@ -1,14 +1,25 @@
 export type AckHandler = (ids: string[]) => void;
 
-const handlers = new Map<string, AckHandler>();
+const ACK_HANDLERS = Symbol.for("sourcefed.core.ack-handlers");
+
+function ackHandlerRegistry(): Map<string, AckHandler> {
+  const store = globalThis as unknown as Record<symbol, unknown>;
+  let handlers = store[ACK_HANDLERS];
+  if (!handlers) {
+    handlers = new Map<string, AckHandler>();
+    store[ACK_HANDLERS] = handlers;
+  }
+  return handlers as Map<string, AckHandler>;
+}
 
 export function registerAckHandler(
   monitorID: string,
   handler: AckHandler,
 ): () => void {
-  handlers.set(monitorID, handler);
+  ackHandlerRegistry().set(monitorID, handler);
 
   return () => {
+    const handlers = ackHandlerRegistry();
     if (handlers.get(monitorID) === handler) handlers.delete(monitorID);
   };
 }
@@ -16,11 +27,11 @@ export function registerAckHandler(
 export function notifyAck(monitorID: string, ids: string[]): void {
   if (ids.length === 0) return;
 
-  handlers.get(monitorID)?.(ids);
+  ackHandlerRegistry().get(monitorID)?.(ids);
 }
 
 export function clearAckHandlers(): void {
-  handlers.clear();
+  ackHandlerRegistry().clear();
 }
 
 export type CloseHandler = () => void | Promise<void>;

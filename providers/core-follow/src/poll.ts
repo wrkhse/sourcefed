@@ -54,6 +54,7 @@ type FollowChild = {
     event: "exit",
     listener: (code: number | null, signal: NodeJS.Signals | null) => void,
   ): unknown;
+  on(event: "error", listener: (error: unknown) => void): unknown;
 };
 
 /** The one child a monitor owns, and everything that changes around it. */
@@ -430,6 +431,12 @@ function spawnChild(runner: Runner, deps: ResolvedDeps): void {
   // An EPIPE after the child dies must not become an unhandled error event.
   if (child.stdin && typeof child.stdin.on === "function")
     child.stdin.on("error", () => {});
+  // A missing or non-executable binary emits "error" instead of "exit". Treat
+  // it as an abnormal exit so the backoff applies instead of crashing the daemon.
+  child.on("error", () => {
+    console.warn("core-follow-spawn-error");
+    onExit(runner, deps, null);
+  });
   runner.exited = false;
   runner.killed = false;
   runner.buffer = "";
@@ -501,11 +508,13 @@ export async function pollCoreFollow(
 
   if (runner) {
     if (runner.timer) await runner.timer;
+    if (runners.get(context.monitorId) !== runner) return { deferred: true };
     if (isClosed(context.monitorId)) return { deferred: true };
     const idleMs = coreFollowIdleMs(Number(context.source.every));
     if (context.now().getTime() - runner.lastLineAt > idleMs) {
       await reap(runner, resolved);
       if (runner.timer) await runner.timer;
+      if (runners.get(context.monitorId) !== runner) return { deferred: true };
       if (isClosed(context.monitorId)) return { deferred: true };
     }
   } else {

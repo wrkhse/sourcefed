@@ -14,6 +14,8 @@ import {
 
 const EVENT_LIMIT_MS = 25_000;
 const ACK_WAIT_MS = 10_000;
+// Lets a refused create settle before checking for a child connection.
+const ACK_SETTLE_MS = 1_000;
 
 class MissingCoreBinaryError extends Error {
   constructor() {
@@ -261,6 +263,7 @@ try {
     "core-follow-job-too-long",
     "the refusal names the job cap",
   );
+  await sleep(ACK_SETTLE_MS);
   assertEqual(
     tackCalls.some((call) =>
       String(call.request?.call?.input?.id ?? "").includes(longJob),
