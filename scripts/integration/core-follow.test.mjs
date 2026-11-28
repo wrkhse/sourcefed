@@ -307,4 +307,6 @@ async function waitUntil(predicate, ms) {
 }
 
 /** Whether the annotating verdict's fields reach a delivered event. */
-const carriesFixture = (event) => event.body === '{"fixture":"keep"}';
+function carriesFixture(event) {
+  return event.body === '{"fixture":"keep"}';
+}
