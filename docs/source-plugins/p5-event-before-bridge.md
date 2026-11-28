@@ -211,7 +211,7 @@ Bounds, all named in one place:
   line is a corrupt child, rejected as `core-line-too-long` and discarded
   through its newline within a 1 MiB cap.
 - **Ack ids:** the longest emitted id is `timer:<job>:<instant>`. 1a caps
-  `--job` at 128 bytes, so the id stays below 165 bytes even with a
+  `--job` at 128 bytes, so the id is at most 165 bytes even with a
   nanosecond timestamp; the 256-byte ack cap is a backstop for a corrupt
   child. An over-cap id is refused at intake as `core-ack-id-too-long` with
   no delivery, and `ack <id>\n` is at most 261 bytes, within Rust's
@@ -304,6 +304,13 @@ session.
 
 P5 leaves no open question: `core-follow` is a provider package in
 `SOURCE_MAP` that shares the daemon's queue, target and delivery paths.
+
+## Consider
+
+`PollEngine::commit` calls `decide_before` before the seen-check, so a source
+that replays seen ids would trigger a hook call each poll; a `store.is_seen`
+check before `decide_before` is the cheap fix, deferred to P6 / replaying
+sources.
 
 [issue]: https://github.com/wrkhse/chauffeur/issues/92
 [p3]: p3-framed-client.md

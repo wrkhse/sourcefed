@@ -110,21 +110,14 @@ fn main() -> ExitCode {
 
 fn follow(args: Follow) -> Result<(), Box<dyn Error>> {
     #[cfg(unix)]
-    let hook: Option<Arc<dyn EventBefore>> = match (
-        args.event_before_socket,
-        args.event_before_plugin,
-    ) {
-        (Some(socket), Some(plugin)) => Some(Arc::new(ReportingHook {
-            inner: FramedEventBefore::new(socket, plugin),
-        })),
-        (None, None) => None,
-        _ => {
-            return Err(
-                    "--event-before-socket and --event-before-plugin must be used together"
-                        .into(),
-                );
-        }
-    };
+    let hook: Option<Arc<dyn EventBefore>> = args
+        .event_before_socket
+        .zip(args.event_before_plugin)
+        .map(|(socket, plugin)| -> Arc<dyn EventBefore> {
+            Arc::new(ReportingHook {
+                inner: FramedEventBefore::new(socket, plugin),
+            })
+        });
 
     #[cfg(not(unix))]
     let hook: Option<Arc<dyn EventBefore>> = {

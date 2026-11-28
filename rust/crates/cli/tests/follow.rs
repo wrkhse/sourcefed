@@ -5,10 +5,8 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::iter;
-#[cfg(test)]
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
-#[cfg(test)]
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
@@ -39,23 +37,19 @@ const LONG_WAIT: Duration = Duration::from_secs(30);
 struct ChildGuard(Child);
 
 impl ChildGuard {
-    #[cfg(test)]
     const fn stdin(&mut self) -> Option<ChildStdin> {
         self.0.stdin.take()
     }
 
-    #[cfg(test)]
     const fn stdout(&mut self) -> Option<ChildStdout> {
         self.0.stdout.take()
     }
 
-    #[cfg(test)]
     fn wait(&mut self) -> std::io::Result<ExitStatus> {
         self.0.wait()
     }
 
     /// Waits for the child, killing it if it is still alive at `deadline`.
-    #[cfg(test)]
     fn wait_bounded(&mut self, deadline: Instant) -> ExitStatus {
         loop {
             if let Some(status) = self.0.try_wait().unwrap() {
@@ -73,7 +67,6 @@ impl ChildGuard {
     }
 
     /// Reads stderr to EOF; call only after the child has exited.
-    #[cfg(test)]
     fn stderr_text(&mut self) -> String {
         let mut text = String::new();
 
@@ -108,7 +101,6 @@ struct LineEvents {
 impl LineEvents {
     /// Joins the reader once it has finished, or leaves it detached if it is
     /// still running at `deadline`.
-    #[cfg(test)]
     fn join_bounded(self, deadline: Instant) {
         loop {
             if self.handle.is_finished() {
@@ -130,7 +122,6 @@ impl LineEvents {
 /// Reads a child's stdout on a thread, returning the receiver and the thread's
 /// handle wrapped in a `LineEvents`. The sender drops at EOF (or on a read
 /// error), which the receiver observes as a disconnect: the end of the stream.
-#[cfg(test)]
 fn line_receiver(reader: impl BufRead + Send + 'static) -> LineEvents {
     let (tx, rx) = mpsc::channel();
 
@@ -150,7 +141,6 @@ fn line_receiver(reader: impl BufRead + Send + 'static) -> LineEvents {
 }
 
 /// Receives one line before `deadline`, failing fast instead of blocking.
-#[cfg(test)]
 fn recv_line(rx: &Receiver<String>, deadline: Instant, description: &str) -> String {
     let timeout = deadline.saturating_duration_since(Instant::now());
 
@@ -166,7 +156,6 @@ fn recv_line(rx: &Receiver<String>, deadline: Instant, description: &str) -> Str
 }
 
 /// Collects event IDs until the stream ends, failing fast if `deadline` passes.
-#[cfg(test)]
 fn remaining_ids(rx: &Receiver<String>, deadline: Instant) -> Vec<String> {
     let mut ids = Vec::new();
 
@@ -195,7 +184,6 @@ fn remaining_ids(rx: &Receiver<String>, deadline: Instant) -> Vec<String> {
 }
 
 /// Joins a helper thread before `deadline`, so a stuck daemon fails its test.
-#[cfg(test)]
 #[cfg(unix)]
 fn join_bounded<T: Send + 'static>(handle: JoinHandle<T>, deadline: Instant) -> T {
     loop {
@@ -215,7 +203,6 @@ fn join_bounded<T: Send + 'static>(handle: JoinHandle<T>, deadline: Instant) -> 
 }
 
 /// A tack daemon on a temporary Unix socket.
-#[cfg(test)]
 #[cfg(unix)]
 struct FakeDaemon {
     listener: UnixListener,
@@ -223,7 +210,6 @@ struct FakeDaemon {
     _dir: tempfile::TempDir,
 }
 
-#[cfg(test)]
 #[cfg(unix)]
 impl FakeDaemon {
     fn new() -> Self {
@@ -243,7 +229,6 @@ impl FakeDaemon {
 }
 
 /// What the fake daemon writes on every connection.
-#[cfg(test)]
 #[cfg(unix)]
 enum Reply {
     /// The tagged wire outcome placed inside one hook reply.
@@ -257,7 +242,6 @@ enum Reply {
 }
 
 /// Serves every connection until `stop` is set, returning the IDs it saw.
-#[cfg(test)]
 #[cfg(unix)]
 fn serve(
     listener: UnixListener,
@@ -329,7 +313,6 @@ fn serve(
 }
 
 /// Accepts one client before `deadline`, or none once `stop` is set.
-#[cfg(test)]
 #[cfg(unix)]
 fn accept_bounded(
     listener: &UnixListener,
@@ -354,7 +337,6 @@ fn accept_bounded(
 }
 
 /// Runs `follow` with one hook and no stdin input.
-#[cfg(test)]
 #[cfg(unix)]
 fn follow_with_hook(dir: &Path, socket: &Path, max_polls: u32) -> ChildGuard {
     assert!(
@@ -384,7 +366,6 @@ fn follow_with_hook(dir: &Path, socket: &Path, max_polls: u32) -> ChildGuard {
 }
 
 /// The position key `follow --job fixture` writes under.
-#[cfg(test)]
 #[cfg(unix)]
 fn follow_key() -> PositionKey {
     PositionKey {
@@ -394,7 +375,6 @@ fn follow_key() -> PositionKey {
 }
 
 /// Reports what may make the CLI reject `socket` as an untrusted path.
-#[cfg(test)]
 #[cfg(unix)]
 fn trust_diag(socket: &Path) -> String {
     let describe = |path: &Path| {
@@ -610,21 +590,24 @@ fn a_dropped_event_is_seen_but_not_pending() {
 #[cfg(unix)]
 #[test]
 fn a_failed_hook_keeps_the_event() {
-    for (kind, reply, reason) in [
+    for (kind, reply, reason, expect_request) in [
         (
             "timeout",
             Reply::Silent,
-            Some("sourcefed-core: event-before-timeout"),
+            "sourcefed-core: event-before-timeout",
+            false,
         ),
         (
             "decode",
             Reply::Malformed,
-            Some("sourcefed-core: event-before-decode"),
+            "sourcefed-core: event-before-decode",
+            true,
         ),
         (
             "peer close",
             Reply::Close,
-            Some("sourcefed-core: event-before-peer-closed"),
+            "sourcefed-core: event-before-peer-closed",
+            true,
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -653,17 +636,20 @@ fn a_failed_hook_keeps_the_event() {
         let stderr = child.stderr_text();
         events.join_bounded(Instant::now() + SHORT_WAIT);
         stop.store(true, Ordering::SeqCst);
-        join_bounded(worker, Instant::now() + SHORT_WAIT);
+        let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
         assert!(status.success(), "stderr: {stderr}");
 
-        if let Some(reason) = reason {
-            assert!(
-                stderr.lines().any(|line| line == reason),
-                "stderr: {stderr}; {}",
-                trust_diag(&socket)
-            );
+        if expect_request {
+            let empty_ids: [String; 0] = [];
+            assert_ne!(ids, empty_ids, "stderr: {stderr}; {description}");
         }
+
+        assert!(
+            stderr.lines().any(|line| line == reason),
+            "stderr: {stderr}; {}",
+            trust_diag(&socket)
+        );
     }
 }
 
@@ -677,11 +663,11 @@ fn the_plugin_name_and_socket_are_required_together() {
     for (given, missing) in [
         (
             vec!["--event-before-socket", socket],
-            "--event-before-plugin",
+            "--event-before-plugin <EVENT_BEFORE_PLUGIN>",
         ),
         (
             vec!["--event-before-plugin", "p5-fixture"],
-            "--event-before-socket",
+            "--event-before-socket <EVENT_BEFORE_SOCKET>",
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_sourcefed-core"))
@@ -695,7 +681,16 @@ fn the_plugin_name_and_socket_are_required_together() {
         let stderr = String::from_utf8_lossy(&output.stderr);
 
         assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
-        assert!(stderr.contains(missing), "stderr: {stderr}");
+        assert!(
+            stderr.lines().any(|line| {
+                line == "error: the following required arguments were not provided:"
+            }),
+            "stderr: {stderr}"
+        );
+        assert!(
+            stderr.lines().any(|line| line == format!("  {missing}")),
+            "stderr: {stderr}"
+        );
     }
 }
 
@@ -713,7 +708,13 @@ fn a_job_over_the_cap_is_rejected() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
-    assert!(stderr.contains("job exceeds 128 bytes"), "stderr: {stderr}");
+    let expected = format!(
+        "error: invalid value '{long}' for '--job <JOB>': job exceeds 128 bytes"
+    );
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr: {stderr}"
+    );
 
     let job = "x".repeat(MAX_JOB_LEN);
     let fresh_dir = tempfile::tempdir().unwrap();
@@ -853,7 +854,12 @@ fn an_empty_job_is_rejected() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
-    assert!(stderr.contains("job is empty"), "stderr: {stderr}");
+    assert!(
+        stderr.lines().any(|line| {
+            line == "error: invalid value '' for '--job <JOB>': job is empty"
+        }),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]
