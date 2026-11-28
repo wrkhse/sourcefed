@@ -530,7 +530,7 @@ fn a_dropped_event_is_seen_but_not_pending() {
         printed.is_empty(),
         "stderr: {stderr}; a dropped event was printed: {printed:?}"
     );
-    assert_ne!(ids, Vec::new(), "stderr: {stderr}");
+    assert!(ids.first().is_some(), "stderr: {stderr}");
     let id = EventId::new(ids.into_iter().next().unwrap()).unwrap();
 
     let store = Store::open(dir.path()).unwrap();
@@ -700,7 +700,7 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
 
     let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
-    assert_ne!(ids, Vec::new(), "stderr: {stderr}");
+    assert!(ids.first().is_some(), "stderr: {stderr}");
     let dropped = ids.into_iter().next().unwrap();
 
     let daemon = FakeDaemon::new();
@@ -719,7 +719,7 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
     join_bounded(worker, Instant::now() + SHORT_WAIT);
 
     assert!(status.success(), "stderr: {stderr}");
-    assert_ne!(printed, Vec::new(), "stderr: {stderr}");
+    assert!(printed.first().is_some(), "stderr: {stderr}");
     assert!(
         !printed.contains(&dropped),
         "stderr: {stderr}; the dropped id {dropped} was printed again"

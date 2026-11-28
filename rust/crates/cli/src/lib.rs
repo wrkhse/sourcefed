@@ -271,8 +271,10 @@ pub fn apply_input<S: StateStore>(
 }
 
 /// Longest `--job` whose derived timer ID fits the 256-byte [`EventId`]
-/// bound, even with a nanosecond timestamp. The monitor ID used as the store
-/// key is derived when the job exceeds the 128-byte [`MonitorId`] limit.
+/// bound, even with a nanosecond timestamp.
+///
+/// The monitor ID used as the store key is derived when the job exceeds the
+/// 128-byte [`MonitorId`] limit.
 pub const MAX_JOB_LEN: usize = 200;
 
 /// Validates a follow job as non-empty and at most [`MAX_JOB_LEN`] bytes.
@@ -330,9 +332,10 @@ pub fn engine_with_hook(
     state_dir: &Path,
     before: Option<Arc<dyn EventBefore>>,
 ) -> Result<PollEngine, Box<dyn Error>> {
-    let source = TimerSource::new(job.clone(), every)?;
+    let id = follow_monitor_id(&job)?;
+    let source = TimerSource::new(job, every)?;
     let config = MonitorConfig {
-        id: follow_monitor_id(&job)?,
+        id,
         source: source.name().clone(),
         poll_interval: PollInterval::from_secs(every)?,
     };
