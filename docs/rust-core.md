@@ -209,6 +209,12 @@ pending event not yet printed, as one JSON line. A reader thread parses stdin
 into `ack <id>` and `stop` lines. The reader keeps a bounded queue, discards
 lines over 512 bytes and ends when its discard budgets run out.
 
+With `--event-before-socket` and `--event-before-plugin` both set, `follow`
+asks the named tack hook for a verdict before each commit. A kept event prints
+with the plugin's annotations; a drop leaves the id seen and prints no line.
+Each option requires the other. `--job` is capped at 200 bytes so a derived
+timer id fits the 256-byte event-id bound.
+
 Delivery is at least once: pending events are saved, so every event not
 acknowledged prints again after a restart. An acknowledgement that arrives
 while the run is stopping may be lost, and its event is delivered again.
@@ -225,6 +231,15 @@ When that firing is pending, the run prints
 `sourcefed-core: ack timer:deploy:2026-11-26T09:00:10Z: 1 event(s) removed`
 on stderr, and exits 0 after 20 polls.
 
+A hook run passes both options:
+
+```sh
+sourcefed-core follow --job deploy --every 5 \
+  --state-dir ./state --max-polls 20 \
+  --event-before-socket /run/tackd.sock \
+  --event-before-plugin chauffeur-triage
+```
+
 **Structure.** The binary has one subcommand.
 
 ```rust
@@ -233,6 +248,8 @@ struct Follow {
     every: u64,
     state_dir: PathBuf,
     max_polls: u32,
+    event_before_socket: Option<PathBuf>,
+    event_before_plugin: Option<String>,
 }
 
 enum Input {
@@ -242,10 +259,12 @@ enum Input {
 ```
 
 **Verified by** unit tests of the reader's bounds and of how a run applies
-queued inputs when it ends, and an integration test that runs the built binary
-against a real state folder. In it an acknowledged event never prints after a
-restart, unacknowledged ones print again once each in order, and a stop ends
-the run within one poll.
+queued inputs when it ends, and integration tests that run the built binary
+against a real state folder. In them an acknowledged event never prints after a
+restart, unacknowledged ones print again once each in order, a stop ends the
+run within one poll, a hooked run prints a kept event with annotations and
+records a dropped id as seen, hook failures keep the event, a lone hook option
+is rejected, and an over-long job is refused.
 
 ### 5. Timer source
 

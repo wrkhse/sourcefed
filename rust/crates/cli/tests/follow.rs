@@ -1,14 +1,23 @@
 //! Runs the built binary against a real state directory and the system clock.
 
 use std::collections::HashSet;
+#[cfg(unix)]
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::iter;
+#[cfg(unix)]
+use std::os::unix::net::UnixListener;
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sourcefed_cli::MAX_JOB_LEN;
+#[cfg(unix)]
+use sourcefed_core::{EventId, MonitorId, PositionKey, SourceName, Store};
 
 /// One poll takes a second; leave room for a slow CI runner.
 const SHORT_WAIT: Duration = Duration::from_secs(5);
@@ -160,6 +169,168 @@ fn remaining_ids(rx: &Receiver<String>, deadline: Instant) -> Vec<String> {
     ids
 }
 
+/// Joins a helper thread before `deadline`, so a stuck daemon fails its test.
+#[cfg(unix)]
+fn join_bounded<T: Send + 'static>(handle: JoinHandle<T>, deadline: Instant) -> T {
+    loop {
+        if handle.is_finished() {
+            return handle.join().unwrap();
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+
+        assert!(
+            !remaining.is_zero(),
+            "helper thread did not finish by {deadline:?}"
+        );
+
+        thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
+}
+
+/// A one-connection tack daemon on a temporary Unix socket.
+#[cfg(unix)]
+struct FakeDaemon {
+    listener: UnixListener,
+    socket: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl FakeDaemon {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("tack.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+
+        Self {
+            listener,
+            socket,
+            _dir: dir,
+        }
+    }
+}
+
+/// What the fake daemon writes on one connection.
+#[cfg(unix)]
+enum Reply {
+    /// The tagged wire outcome placed inside one hook reply.
+    Verdict(Value),
+    /// A frame that is not JSON.
+    Malformed,
+    /// Holds the connection open past the hook budget without writing a byte.
+    Silent,
+    /// Closes the connection before writing a byte.
+    Close,
+}
+
+/// Serves one connection per reply and returns the IDs it saw.
+#[cfg(unix)]
+fn serve(daemon: FakeDaemon, replies: Vec<Reply>) -> JoinHandle<Vec<String>> {
+    thread::spawn(move || {
+        let deadline = Instant::now() + LONG_WAIT;
+        let mut ids = Vec::new();
+
+        for reply in replies {
+            let mut stream = accept_bounded(&daemon.listener, deadline);
+            stream.set_read_timeout(Some(SHORT_WAIT)).unwrap();
+
+            let request = {
+                let mut line = Vec::new();
+                let mut reader = BufReader::new(&mut stream);
+                let read = reader.read_until(b'\n', &mut line).unwrap();
+
+                assert!(read > 0, "fake daemon saw an empty request");
+
+                serde_json::from_slice::<Value>(&line).unwrap()
+            };
+
+            assert_eq!(request["kind"], json!("hook"));
+            assert_eq!(request["hook"], json!("eventBefore"));
+            assert_eq!(request["call"]["name"], json!("p5-fixture"));
+
+            let id = request["call"]["input"]["id"].as_str().unwrap().to_owned();
+            ids.push(id);
+
+            match reply {
+                Reply::Verdict(outcome) => {
+                    let reply = json!({
+                        "kind": "hook",
+                        "id": request["id"],
+                        "version": 1,
+                        "outcome": outcome,
+                    });
+                    let mut frame = serde_json::to_vec(&reply).unwrap();
+                    frame.push(b'\n');
+                    stream.write_all(&frame).unwrap();
+                }
+                Reply::Malformed => {
+                    stream.write_all(b"not json\n").unwrap();
+                }
+                Reply::Silent => {
+                    thread::sleep(Duration::from_millis(300));
+                }
+                Reply::Close => {}
+            }
+        }
+
+        ids
+    })
+}
+
+/// Accepts one client before `deadline`, polling rather than blocking.
+#[cfg(unix)]
+fn accept_bounded(
+    listener: &UnixListener,
+    deadline: Instant,
+) -> std::os::unix::net::UnixStream {
+    listener.set_nonblocking(true).unwrap();
+
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => return stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "fake daemon saw no connection");
+
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("fake daemon accept failed: {error}"),
+        }
+    }
+}
+
+/// Runs `follow` with one hook and no stdin input.
+#[cfg(unix)]
+fn follow_with_hook(dir: &Path, socket: &Path, max_polls: u32) -> ChildGuard {
+    let child = Command::new(env!("CARGO_BIN_EXE_sourcefed-core"))
+        .args(["follow", "--job", "fixture", "--every", "1"])
+        .arg("--state-dir")
+        .arg(dir)
+        .args(["--max-polls", &max_polls.to_string()])
+        .arg("--event-before-socket")
+        .arg(socket)
+        .args(["--event-before-plugin", "p5-fixture"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = ChildGuard(child);
+
+    drop(child.stdin());
+
+    child
+}
+
+/// The position key `follow --job fixture` writes under.
+#[cfg(unix)]
+fn follow_key() -> PositionKey {
+    PositionKey {
+        monitor: MonitorId::new("fixture".into()).unwrap(),
+        source: SourceName::new("timer".into()).unwrap(),
+    }
+}
+
 #[test]
 fn an_acknowledged_event_is_never_printed_again_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -242,4 +413,187 @@ fn an_acknowledged_event_is_never_printed_again_after_a_restart() {
     assert!(!printed.contains(&id));
     assert_eq!(again, unacknowledged.iter().collect::<Vec<_>>());
     assert_ne!(fresh.count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_kept_event_is_printed_with_its_annotations() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::new();
+    let socket = daemon.socket.clone();
+    let worker = serve(
+        daemon,
+        vec![Reply::Verdict(json!({
+            "kind": "annotate",
+            "fields": { "fixture": "keep" },
+        }))],
+    );
+
+    let mut child = follow_with_hook(dir.path(), &socket, 2);
+    let stdout = BufReader::new(child.stdout().unwrap());
+    let events = line_receiver(stdout);
+    let line = recv_line(&events.rx, Instant::now() + SHORT_WAIT, "the kept event");
+
+    let event: Value = serde_json::from_str(&line).unwrap();
+    let id = event["id"].as_str().unwrap().to_owned();
+
+    assert_eq!(event["annotations"], json!({ "fixture": "keep" }));
+    assert_eq!(
+        id,
+        format!("timer:fixture:{}", event["at"].as_str().unwrap())
+    );
+
+    assert!(child.wait_bounded(Instant::now() + SHORT_WAIT).success());
+    events.join_bounded(Instant::now() + SHORT_WAIT);
+
+    let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
+
+    assert_eq!(ids, [id.clone()]);
+
+    let store = Store::open(dir.path()).unwrap();
+    let pending = store.pending(&follow_key()).unwrap();
+
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending.front().unwrap().id().as_str(), id);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dropped_event_is_seen_but_not_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::new();
+    let socket = daemon.socket.clone();
+    let worker = serve(daemon, vec![Reply::Verdict(json!({ "kind": "drop" }))]);
+
+    let mut child = follow_with_hook(dir.path(), &socket, 2);
+    let stdout = BufReader::new(child.stdout().unwrap());
+    let events = line_receiver(stdout);
+
+    let printed = remaining_ids(&events.rx, Instant::now() + LONG_WAIT);
+
+    assert!(
+        printed.is_empty(),
+        "a dropped event was printed: {printed:?}"
+    );
+
+    assert!(child.wait_bounded(Instant::now() + SHORT_WAIT).success());
+    events.join_bounded(Instant::now() + SHORT_WAIT);
+
+    let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
+
+    assert_eq!(ids.len(), 1);
+    let id = EventId::new(ids.into_iter().next().unwrap()).unwrap();
+
+    let store = Store::open(dir.path()).unwrap();
+    let key = follow_key();
+
+    assert!(store.is_seen(&key, &id));
+    assert_eq!(store.pending(&key).map_or(0, VecDeque::len), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_hook_keeps_the_event() {
+    for (kind, reply) in [
+        ("timeout", Reply::Silent),
+        ("decode", Reply::Malformed),
+        ("peer close", Reply::Close),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = FakeDaemon::new();
+        let socket = daemon.socket.clone();
+        let worker = serve(daemon, vec![reply]);
+
+        let mut child = follow_with_hook(dir.path(), &socket, 2);
+        let stdout = BufReader::new(child.stdout().unwrap());
+        let events = line_receiver(stdout);
+        let description = format!("the event kept after a {kind}");
+        let line = recv_line(&events.rx, Instant::now() + SHORT_WAIT, &description);
+        let event: Value = serde_json::from_str(&line).unwrap();
+
+        assert_eq!(event["kind"], json!("timer.fired"));
+
+        assert!(child.wait_bounded(Instant::now() + SHORT_WAIT).success());
+        events.join_bounded(Instant::now() + SHORT_WAIT);
+        join_bounded(worker, Instant::now() + SHORT_WAIT);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_plugin_name_and_socket_are_required_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::new();
+    let socket = daemon.socket.to_str().unwrap();
+
+    for (given, missing) in [
+        (
+            vec!["--event-before-socket", socket],
+            "--event-before-plugin",
+        ),
+        (
+            vec!["--event-before-plugin", "p5-fixture"],
+            "--event-before-socket",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_sourcefed-core"))
+            .args(["follow", "--job", "fixture", "--every", "1"])
+            .arg("--state-dir")
+            .arg(dir.path())
+            .args(["--max-polls", "1"])
+            .args(given)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert!(!output.status.success(), "stderr: {stderr}");
+        assert!(stderr.contains(missing), "stderr: {stderr}");
+    }
+}
+
+#[test]
+fn a_job_over_the_cap_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = "x".repeat(MAX_JOB_LEN + 1);
+    let output = Command::new(env!("CARGO_BIN_EXE_sourcefed-core"))
+        .args(["follow", "--job", &long, "--every", "1"])
+        .arg("--state-dir")
+        .arg(dir.path())
+        .args(["--max-polls", "1"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "stderr: {stderr}");
+    assert!(stderr.contains("job exceeds 200 bytes"), "stderr: {stderr}");
+
+    let exact = "x".repeat(MAX_JOB_LEN);
+    let child = Command::new(env!("CARGO_BIN_EXE_sourcefed-core"))
+        .args(["follow", "--job", &exact, "--every", "1"])
+        .arg("--state-dir")
+        .arg(dir.path())
+        .args(["--max-polls", "2"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = ChildGuard(child);
+
+    drop(child.stdin());
+
+    let stdout = BufReader::new(child.stdout().unwrap());
+    let events = line_receiver(stdout);
+    let line = recv_line(
+        &events.rx,
+        Instant::now() + SHORT_WAIT,
+        "the capped job event",
+    );
+    let event: Value = serde_json::from_str(&line).unwrap();
+    let id = event["id"].as_str().unwrap();
+
+    assert!(id.len() <= 256, "id is {} bytes", id.len());
+
+    assert!(child.wait_bounded(Instant::now() + SHORT_WAIT).success());
+    events.join_bounded(Instant::now() + SHORT_WAIT);
 }

@@ -9,8 +9,10 @@ use std::sync::Arc;
 use std::thread;
 
 use clap::{Args, Parser, Subcommand};
-use sourcefed_cli::{Inputs, ReaderState, input_channel, read_input};
-use sourcefed_core::{EngineState, EventId, PollEngine};
+use sourcefed_cli::{Inputs, ReaderState, input_channel, parse_job, read_input};
+#[cfg(unix)]
+use sourcefed_core::FramedEventBefore;
+use sourcefed_core::{EngineState, EventBefore, EventId, PollEngine};
 
 #[derive(Parser)]
 #[command(name = "sourcefed-core", version)]
@@ -40,7 +42,7 @@ enum Command {
 #[derive(Args)]
 struct Follow {
     /// The job the timer fires.
-    #[arg(long)]
+    #[arg(long, value_parser = parse_job)]
     job: String,
     /// Seconds between firings, from 1 to 3600.
     #[arg(long)]
@@ -51,6 +53,12 @@ struct Follow {
     /// The most polls this run makes before it exits.
     #[arg(long)]
     max_polls: u32,
+    /// The tack daemon socket used for pre-commit verdicts.
+    #[arg(long, requires = "event_before_plugin")]
+    event_before_socket: Option<PathBuf>,
+    /// The tack plugin that decides each event's fate.
+    #[arg(long, requires = "event_before_socket")]
+    event_before_plugin: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -67,7 +75,38 @@ fn main() -> ExitCode {
 }
 
 fn follow(args: Follow) -> Result<(), Box<dyn Error>> {
-    let mut engine = sourcefed_cli::engine(args.job, args.every, &args.state_dir)?;
+    #[cfg(unix)]
+    let hook: Option<Arc<dyn EventBefore>> = match (
+        args.event_before_socket,
+        args.event_before_plugin,
+    ) {
+        (Some(socket), Some(plugin)) => {
+            Some(Arc::new(FramedEventBefore::new(socket, plugin)))
+        }
+        (None, None) => None,
+        _ => {
+            return Err(
+                    "--event-before-socket and --event-before-plugin must be used together"
+                        .into(),
+                );
+        }
+    };
+
+    #[cfg(not(unix))]
+    let hook: Option<Arc<dyn EventBefore>> = {
+        if args.event_before_socket.is_some() || args.event_before_plugin.is_some() {
+            return Err("eventBefore hooks need a Unix socket".into());
+        }
+
+        None
+    };
+
+    let mut engine = sourcefed_cli::engine_with_hook(
+        args.job,
+        args.every,
+        &args.state_dir,
+        hook,
+    )?;
     let (sender, receiver) = input_channel();
     let stop = engine.handle();
     let reader = Arc::new(ReaderState::default());

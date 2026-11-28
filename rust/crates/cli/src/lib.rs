@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use sourcefed_core::{
-    EventId, MonitorConfig, MonitorId, PollEngine, PollInterval, Source, StateStore,
-    StopHandle, Store, SystemClock, TimerSource,
+    EVENT_BEFORE_TIMEOUT, EventBefore, EventId, MonitorConfig, MonitorId,
+    PollEngine, PollInterval, Source, StateStore, StopHandle, Store, SystemClock,
+    TimerSource,
 };
 
 // One input line holds a command and an event ID of at most 256 bytes.
@@ -269,7 +270,27 @@ pub fn apply_input<S: StateStore>(
     Ok(stopped)
 }
 
-/// Builds the poll engine the binary drives.
+/// Longest `--job` whose derived timer ID fits the 256-byte [`EventId`]
+/// bound, even with a nanosecond timestamp.
+pub const MAX_JOB_LEN: usize = 200;
+
+/// Validates a follow job as non-empty and at most [`MAX_JOB_LEN`] bytes.
+///
+/// # Errors
+/// Returns why the job is empty or too long.
+pub fn parse_job(value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        return Err("job is empty".into());
+    }
+
+    if value.len() > MAX_JOB_LEN {
+        return Err(format!("job exceeds {MAX_JOB_LEN} bytes"));
+    }
+
+    Ok(value.to_owned())
+}
+
+/// Builds the poll engine the binary drives, with no pre-commit hook.
 ///
 /// # Errors
 /// Returns the timer or store's error if the engine cannot be built.
@@ -278,6 +299,19 @@ pub fn engine(
     every: u64,
     state_dir: &Path,
 ) -> Result<PollEngine, Box<dyn Error>> {
+    engine_with_hook(job, every, state_dir, None)
+}
+
+/// Builds the poll engine the binary drives, with an optional pre-commit hook.
+///
+/// # Errors
+/// Returns the timer or store's error if the engine cannot be built.
+pub fn engine_with_hook(
+    job: String,
+    every: u64,
+    state_dir: &Path,
+    before: Option<Arc<dyn EventBefore>>,
+) -> Result<PollEngine, Box<dyn Error>> {
     let source = TimerSource::new(job.clone(), every)?;
     let config = MonitorConfig {
         id: MonitorId::new(job)?,
@@ -285,8 +319,12 @@ pub fn engine(
         poll_interval: PollInterval::from_secs(every)?,
     };
     let store = Store::open(state_dir)?;
-    let engine =
+    let mut engine =
         PollEngine::new(config, Arc::new(source), store, Arc::new(SystemClock))?;
+
+    if let Some(before) = before {
+        engine = engine.with_event_before(before, EVENT_BEFORE_TIMEOUT);
+    }
 
     Ok(engine)
 }

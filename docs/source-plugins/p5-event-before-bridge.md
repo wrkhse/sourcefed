@@ -1,8 +1,8 @@
 # P5: eventBefore caller + delivery bridge
 
-**Status: Planned.** `sourcefed-core follow` is the production caller of the
-[P3][p3] framed `eventBefore` client, and a thin TypeScript bridge carries its
-JSON lines into the existing OpenCode delivery path. It serves
+**Status: In progress.** Part 1a lands the Rust caller; part 1b adds the thin
+TypeScript bridge. `sourcefed-core follow` calls the [P3][p3] framed
+`eventBefore` client and prints each kept event as one JSON line. It serves
 [chauffeur#92][issue] piece 1, demo A. The [RFC][rfc] tracks the wider work.
 
 ## You can
@@ -83,6 +83,31 @@ let engine = sourcefed_cli::engine_with_hook(
 
 `engine` delegates to `engine_with_hook` with no hook. The options and their
 hook are `#[cfg(unix)]`; on other targets the build keeps `AllowAll`.
+
+**Structure.** `follow` takes both hook options or neither, and `parse_job` caps
+the job so a derived timer id stays within the 256-byte event-id bound.
+
+```rust
+struct Follow {
+    job: String,
+    every: u64,
+    state_dir: PathBuf,
+    max_polls: u32,
+    event_before_socket: Option<PathBuf>,
+    event_before_plugin: Option<String>,
+}
+
+pub const MAX_JOB_LEN: usize = 200;
+
+pub fn parse_job(value: &str) -> Result<String, String>;
+
+pub fn engine_with_hook(
+    job: String,
+    every: u64,
+    state_dir: &Path,
+    before: Option<Arc<dyn EventBefore>>,
+) -> Result<PollEngine, Box<dyn Error>>;
+```
 
 **Verified by** the real binary tests in `rust/crates/cli/tests/follow.rs`
 against a fake tack daemon on a temporary Unix socket:
