@@ -277,6 +277,9 @@ fn serve(
         loop {
             let Some(mut stream) = accept_bounded(&listener, &worker_stop, deadline)
             else {
+                // Parked streams stay open until the worker stops.
+                drop(silent);
+
                 return ids;
             };
 
