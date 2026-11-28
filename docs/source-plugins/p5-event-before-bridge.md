@@ -96,6 +96,8 @@ against a fake tack daemon on a temporary Unix socket:
   failures through `follow` and asserts the line is still printed.
 - `the_plugin_name_and_socket_are_required_together` asserts each lone
   option is rejected.
+- `a_job_over_the_cap_is_rejected` asserts a 201-byte `--job` fails before
+  polling and that a 200-byte job emits an id within the 256-byte cap.
 
 Core tests in `event_before_framed.rs` drive `decide_before` with
 `FramedEventBefore` over the same local-socket harness and assert that every
@@ -107,8 +109,11 @@ and daemon error. The P2 seam tests cover `event-before-error`,
 
 ### 2. TypeScript: the `core-follow` bridge source
 
-`core-follow` is a source type users see in `SOURCE_TYPES` and create
-through `monitor.create`. Its provider package owns one
+With `SOURCEFED_CORE_FOLLOW_BIN` set, `core-follow` is a source type users
+see in `SOURCE_TYPES` and create through `monitor.create`; without it the
+source stays out of `SOURCE_MAP` and the `monitor_create` schema, and a
+create returns `core-follow-not-configured`. It stays out of the user guide and
+skills until cutover. Its provider package owns one
 `sourcefed-core follow` child. The binary path, tack socket and plugin name
 come from configuration (`SOURCEFED_CORE_FOLLOW_BIN`,
 `SOURCEFED_TACK_SOCKET`, `SOURCEFED_CORE_FOLLOW_PLUGIN`, all inherited
@@ -133,6 +138,7 @@ Files: `providers/core-follow/package.json`, `providers/core-follow/src/index.ts
 `packages/core/src/sources/types/monitor-source.ts`,
 `packages/daemon/package.json`, `packages/daemon/src/registry.ts`,
 `packages/daemon/src/types/daemon.ts`, `packages/daemon/src/utils/env.ts`,
+`packages/daemon/src/registry.test.ts` (new),
 `scripts/integration/core-follow.test.mjs`.
 
 ```bash
@@ -164,9 +170,13 @@ Bounds, all named in one place:
   characters. JSON escaping at most doubles those bytes, so a line is under
   41 KiB. `MAX_CORE_LINE_BYTES = 64 * 1024` sits above that maximum; a longer
   line is a corrupt child, rejected as `core-line-too-long` and discarded
-  through its newline within a 1 MiB cap. An id over the 256-byte ack cap is
-  refused at intake as `core-ack-id-too-long` with no delivery, and
-  `ack <id>\n` is at most 261 bytes, within Rust's 512-byte stdin cap.
+  through its newline within a 1 MiB cap.
+- **Ack ids:** the longest emitted id is `timer:<job>:<instant>`. 1a caps
+  `--job` at 200 bytes, so the id stays below 256 bytes even with a
+  nanosecond timestamp; the 256-byte ack cap is a backstop for a corrupt
+  child. An over-cap id is refused at intake as `core-ack-id-too-long` with
+  no delivery, and `ack <id>\n` is at most 261 bytes, within Rust's
+  512-byte stdin cap.
 - **Child deadline:** `CORE_FOLLOW_IDLE_MS = every * 1000 + CORE_FOLLOW_MARGIN_MS`,
   with `CORE_FOLLOW_MARGIN_MS = 30_000`; derived from the period because
   `--every` runs to 3600 s. A child silent for the idle limit is killed and
@@ -209,6 +219,9 @@ child and a fake `session.synthetic`:
 - `the_child_gets_only_an_opaque_socket_and_plugin_argument` asserts the argv
   contains `follow`, one `--event-before-socket <path>`, one
   `--event-before-plugin <name>`, and no verdict parsing.
+- `core_follow_is_absent_until_configured` asserts `SOURCE_TYPES` and the
+  `monitor_create` schema omit the source with no binary config, and that a
+  create attempt names `core-follow-not-configured`.
 
 `scripts/integration/core-follow.test.mjs` runs the real built
 `sourcefed-core` binary under the bridge with the existing fake tack socket.
@@ -229,15 +242,16 @@ session.
 
 ## Decided
 
-| Choice         | Decision                                                                                      | By         | When       |
-| -------------- | --------------------------------------------------------------------------------------------- | ---------- | ---------- |
-| Caller         | The Rust core is the production eventBefore caller; TS only bridges                           | owner      | 2026-11-28 |
-| Plugin name    | `--event-before-plugin` names the hook; demo A uses `chauffeur-triage`                        | manager    | 2026-11-28 |
-| Dependencies   | No new dependency; `tack_protocol` stays git-pinned from [P3][p3]                             | owner      | 2026-11-28 |
-| TS scope       | No eventBefore logic, no second framed client in TS, no sourcefed dev dependency in chauffeur | owner      | 2026-11-28 |
-| Delivery       | Ack on stdin only after `session.synthetic`; delivery stays at-least-once                     | owner      | 2026-11-28 |
-| Trust          | A same-user writer is outside the threat model (tack#23), as P3's socket trust check records  | owner      | 2026-11-28 |
-| Failure policy | A filter failure keeps the event with a named reason, as [P3][p3] records                     | supervisor | 2026-11-28 |
+| Choice         | Decision                                                                                               | By         | When       |
+| -------------- | ------------------------------------------------------------------------------------------------------ | ---------- | ---------- |
+| Caller         | The Rust core is the production eventBefore caller; TS only bridges                                    | owner      | 2026-11-28 |
+| Plugin name    | `--event-before-plugin` names the hook; demo A uses `chauffeur-triage`                                 | manager    | 2026-11-28 |
+| Dependencies   | No new dependency; `tack_protocol` stays git-pinned from [P3][p3]                                      | owner      | 2026-11-28 |
+| TS scope       | No eventBefore logic, no second framed client in TS, no sourcefed dev dependency in chauffeur          | owner      | 2026-11-28 |
+| Delivery       | Ack on stdin only after `session.synthetic`; delivery stays at-least-once                              | owner      | 2026-11-28 |
+| Trust          | A same-user writer is outside the threat model (tack#23), as P3's socket trust check records           | owner      | 2026-11-28 |
+| Failure policy | A filter failure keeps the event with a named reason, as [P3][p3] records                              | supervisor | 2026-11-28 |
+| Surface        | `core-follow` registers only with `SOURCEFED_CORE_FOLLOW_BIN`; no guide or skills entry before cutover | manager    | 2026-11-28 |
 
 ## Open questions
 
