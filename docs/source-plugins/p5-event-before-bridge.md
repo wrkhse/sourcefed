@@ -1,8 +1,8 @@
 # P5: eventBefore caller + delivery bridge
 
-**Status: Planned.** `sourcefed-core follow` is the production caller of the
-[P3][p3] framed `eventBefore` client, and a thin TypeScript bridge carries its
-JSON lines into the existing OpenCode delivery path. It serves
+**Status: In progress.** Part 1a lands the Rust caller; part 1b adds the thin
+TypeScript bridge. `sourcefed-core follow` calls the [P3][p3] framed
+`eventBefore` client and prints each kept event as one JSON line. It serves
 [chauffeur#92][issue] piece 1, demo A. The [RFC][rfc] tracks the wider work.
 
 ## You can
@@ -81,8 +81,36 @@ let engine = sourcefed_cli::engine_with_hook(
 )?;
 ```
 
-`engine` delegates to `engine_with_hook` with no hook. The options and their
-hook are `#[cfg(unix)]`; on other targets the build keeps `AllowAll`.
+`engine` delegates to `engine_with_hook` with no hook. Only the
+`FramedEventBefore` hook is `#[cfg(unix)]`; on other targets the two
+options return an error and the build keeps `AllowAll`.
+
+**Structure.** `follow` takes both hook options or neither, and `parse_job` caps
+the job at 128 bytes. Each hook outcome appears on stderr as
+`sourcefed-core: <reason>`: the drop reason on a drop and the named
+`event-before-*` reason on a keep after a failure.
+
+```rust
+struct Follow {
+    job: String,
+    every: u64,
+    state_dir: PathBuf,
+    max_polls: u32,
+    event_before_socket: Option<PathBuf>,
+    event_before_plugin: Option<String>,
+}
+
+pub const MAX_JOB_LEN: usize = 128;
+
+pub fn parse_job(value: &str) -> Result<String, String>;
+
+pub fn engine_with_hook(
+    job: String,
+    every: u64,
+    state_dir: &Path,
+    before: Option<Arc<dyn EventBefore>>,
+) -> Result<PollEngine, Box<dyn Error>>;
+```
 
 **Verified by** the real binary tests in `rust/crates/cli/tests/follow.rs`
 against a fake tack daemon on a temporary Unix socket:
@@ -91,8 +119,7 @@ against a fake tack daemon on a temporary Unix socket:
   `{"fixture":"keep"}` and that the id is pending in the store.
 - `a_dropped_event_is_seen_but_not_pending` asserts the fixture's `drop`
   verdict prints no line, leaves `Store::is_seen` true and
-  `Store::pending` empty; P3's framed tests assert the exact
-  `plugin-drop:p5-fixture` reason.
+  `Store::pending` empty.
 - `a_dropped_id_is_not_re_emitted_after_a_restart` asserts the dropped id
   is absent from a later run on the same state directory.
 - `a_failed_hook_keeps_the_event` drives timeout, peer close and decode
@@ -101,15 +128,19 @@ against a fake tack daemon on a temporary Unix socket:
 - `the_plugin_name_and_socket_are_required_together` asserts each lone
   option is rejected; the assertion lives once on this page.
 - `an_empty_job_is_rejected` asserts the exact `job is empty` message.
-- `a_job_over_the_cap_is_rejected` asserts a 201-byte `--job` fails before
-  polling and that a 200-byte job emits the exact id for its job and instant.
+- `a_job_over_the_cap_is_rejected` asserts a 129-byte `--job` fails before
+  polling with `job exceeds 128 bytes` and that a 128-byte job emits an id
+  within 165 bytes. The drop and failed-hook tests assert the exact stderr
+  reason lines.
 
 Core tests in `event_before_framed.rs` drive `decide_before` with
 `FramedEventBefore` over the same local-socket harness and assert that every
 named reason yields `BeforeDecision::Keep { reason }`: connect,
 connect-timeout, untrusted socket, encode, decode, peer closed, version, id,
 unknown outcome, rewrite refused, invalid annotations, non-string annotation
-and daemon error. The P2 seam tests cover `event-before-error`,
+and daemon error. `drop_reports_the_hook_name` from P3 asserts the exact
+`plugin-drop:<hook>` reason; `follow` passes `p5-fixture`, so the
+drop reason has a failing check. The P2 seam tests cover `event-before-error`,
 `event-before-busy`, `event-before-panic` and `event-before-timeout`.
 
 ### 2. TypeScript: the `core-follow` bridge source
@@ -131,6 +162,9 @@ them with `session.synthetic`. `acknowledgeEvents` calls a registered
 callback after delivery, and the bridge writes `ack <id>\n` on stdin only
 then.
 
+The bridge checks the job against the same 128-byte cap at
+`monitor.create` and returns `core-follow-job-too-long`; a test asserts a
+129-byte job is refused before any child is spawned.
 The bridge records only acknowledged ids: an unacked replay is emitted again
 and reaches the session; an acked replay is consumed and acked again, which
 matches the daemon's duplicate suppression. An ack sent during shutdown may be
@@ -177,7 +211,7 @@ Bounds, all named in one place:
   line is a corrupt child, rejected as `core-line-too-long` and discarded
   through its newline within a 1 MiB cap.
 - **Ack ids:** the longest emitted id is `timer:<job>:<instant>`. 1a caps
-  `--job` at 200 bytes, so the id stays below 256 bytes even with a
+  `--job` at 128 bytes, so the id is at most 165 bytes even with a
   nanosecond timestamp; the 256-byte ack cap is a backstop for a corrupt
   child. An over-cap id is refused at intake as `core-ack-id-too-long` with
   no delivery, and `ack <id>\n` is at most 261 bytes, within Rust's
@@ -227,7 +261,8 @@ child and a fake `session.synthetic`:
   is awaited, and that the backoff and five-restart limit hold, with the reason
   in `MonitorView.detail`.
 - `a_clean_exit_respawns_without_backoff_and_a_line_resets_the_count` asserts
-  an immediate respawn and that one delivered line clears earlier failures.
+  an immediate respawn only after the `follow-complete` marker, backoff for
+  an unmarked clean exit, and that one delivered line clears earlier failures.
 - `the_child_gets_only_an_opaque_socket_and_plugin_argument` asserts the argv
   contains `follow`, one `--event-before-socket <path>`, one
   `--event-before-plugin <name>`, and no verdict parsing.
@@ -269,6 +304,13 @@ session.
 
 P5 leaves no open question: `core-follow` is a provider package in
 `SOURCE_MAP` that shares the daemon's queue, target and delivery paths.
+
+## Consider
+
+`PollEngine::commit` calls `decide_before` before the seen-check, so a source
+that replays seen ids would trigger a hook call each poll; a `store.is_seen`
+check before `decide_before` is the cheap fix, deferred to P6 / replaying
+sources.
 
 [issue]: https://github.com/wrkhse/chauffeur/issues/92
 [p3]: p3-framed-client.md

@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use sourcefed_core::{
-    EventId, MonitorConfig, MonitorId, PollEngine, PollInterval, Source, StateStore,
-    StopHandle, Store, SystemClock, TimerSource,
+    EVENT_BEFORE_TIMEOUT, EventBefore, EventId, MonitorConfig, MonitorId,
+    PollEngine, PollInterval, Source, StateStore, StopHandle, Store, SystemClock,
+    TimerSource,
 };
 
 // One input line holds a command and an event ID of at most 256 bytes.
@@ -269,7 +270,27 @@ pub fn apply_input<S: StateStore>(
     Ok(stopped)
 }
 
-/// Builds the poll engine the binary drives.
+/// Longest --job the monitor id accepts. Its derived timer id stays under
+/// 165 bytes.
+pub const MAX_JOB_LEN: usize = 128;
+
+/// Validates a follow job as non-empty and at most [`MAX_JOB_LEN`] bytes.
+///
+/// # Errors
+/// Returns why the job is empty or too long.
+pub fn parse_job(value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        return Err("job is empty".into());
+    }
+
+    if value.len() > MAX_JOB_LEN {
+        return Err(format!("job exceeds {MAX_JOB_LEN} bytes"));
+    }
+
+    Ok(value.to_owned())
+}
+
+/// Builds the poll engine the binary drives, with no pre-commit hook.
 ///
 /// # Errors
 /// Returns the timer or store's error if the engine cannot be built.
@@ -278,15 +299,33 @@ pub fn engine(
     every: u64,
     state_dir: &Path,
 ) -> Result<PollEngine, Box<dyn Error>> {
-    let source = TimerSource::new(job.clone(), every)?;
+    engine_with_hook(job, every, state_dir, None)
+}
+
+/// Builds the poll engine the binary drives, with an optional pre-commit hook.
+///
+/// # Errors
+/// Returns the timer or store's error if the engine cannot be built.
+pub fn engine_with_hook(
+    job: String,
+    every: u64,
+    state_dir: &Path,
+    before: Option<Arc<dyn EventBefore>>,
+) -> Result<PollEngine, Box<dyn Error>> {
+    let id = MonitorId::new(job.clone())?;
+    let source = TimerSource::new(job, every)?;
     let config = MonitorConfig {
-        id: MonitorId::new(job)?,
+        id,
         source: source.name().clone(),
         poll_interval: PollInterval::from_secs(every)?,
     };
     let store = Store::open(state_dir)?;
-    let engine =
+    let mut engine =
         PollEngine::new(config, Arc::new(source), store, Arc::new(SystemClock))?;
+
+    if let Some(before) = before {
+        engine = engine.with_event_before(before, EVENT_BEFORE_TIMEOUT);
+    }
 
     Ok(engine)
 }
@@ -1456,5 +1495,45 @@ mod tests {
             receiver.iter().collect::<Vec<_>>(),
             [ack("first"), Input::Stop, ack("later")]
         );
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_job_is_rejected() {
+        assert_eq!(parse_job(""), Err("job is empty".to_owned()));
+    }
+
+    #[test]
+    fn a_job_over_the_cap_is_rejected() {
+        let over = "x".repeat(MAX_JOB_LEN.saturating_add(1));
+
+        assert_eq!(
+            parse_job(&over),
+            Err(format!("job exceeds {MAX_JOB_LEN} bytes"))
+        );
+    }
+
+    #[test]
+    fn a_max_length_job_builds_an_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "x".repeat(MAX_JOB_LEN);
+
+        let engine = engine_with_hook(long, 1, dir.path(), None);
+
+        engine.unwrap();
+    }
+
+    #[test]
+    fn a_job_cap_is_the_boundary() {
+        let at = "x".repeat(MAX_JOB_LEN);
+        let over = "x".repeat(MAX_JOB_LEN.saturating_add(1));
+
+        assert_eq!(parse_job(&at), Ok(at.clone()));
+
+        assert_eq!(parse_job(&over), Err("job exceeds 128 bytes".to_owned()));
     }
 }

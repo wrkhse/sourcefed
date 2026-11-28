@@ -7,10 +7,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
+#[cfg(unix)]
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
-use sourcefed_cli::{Inputs, ReaderState, input_channel, read_input};
-use sourcefed_core::{EngineState, EventId, PollEngine};
+use sourcefed_cli::{Inputs, ReaderState, input_channel, parse_job, read_input};
+#[cfg(unix)]
+use sourcefed_core::{BeforeVerdict, Event, FramedEventBefore};
+use sourcefed_core::{EngineState, EventBefore, EventId, PollEngine};
 
 #[derive(Parser)]
 #[command(name = "sourcefed-core", version)]
@@ -40,7 +44,7 @@ enum Command {
 #[derive(Args)]
 struct Follow {
     /// The job the timer fires.
-    #[arg(long)]
+    #[arg(long, value_parser = parse_job)]
     job: String,
     /// Seconds between firings, from 1 to 3600.
     #[arg(long)]
@@ -51,6 +55,44 @@ struct Follow {
     /// The most polls this run makes before it exits.
     #[arg(long)]
     max_polls: u32,
+    /// The tack daemon socket used for pre-commit verdicts.
+    #[arg(long, requires = "event_before_plugin")]
+    event_before_socket: Option<PathBuf>,
+    /// The tack plugin that decides each event's fate.
+    #[arg(long, requires = "event_before_socket")]
+    event_before_plugin: Option<String>,
+}
+
+#[cfg(unix)]
+struct ReportingHook {
+    inner: FramedEventBefore,
+}
+
+#[cfg(unix)]
+impl EventBefore for ReportingHook {
+    fn verdict(
+        &self,
+        event: &Event,
+        budget: Duration,
+    ) -> Result<BeforeVerdict, String> {
+        // Leave a margin to print an event-before-timeout line when a hook
+        // misses the deadline, before the engine's recv timeout returns.
+        let inner_budget = budget.saturating_sub(Duration::from_millis(20));
+
+        match self.inner.verdict(event, inner_budget) {
+            Ok(BeforeVerdict::Drop { reason }) => {
+                eprintln!("sourcefed-core: {reason}");
+
+                Ok(BeforeVerdict::Drop { reason })
+            }
+            Ok(verdict) => Ok(verdict),
+            Err(reason) => {
+                eprintln!("sourcefed-core: {reason}");
+
+                Err(reason)
+            }
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -67,7 +109,35 @@ fn main() -> ExitCode {
 }
 
 fn follow(args: Follow) -> Result<(), Box<dyn Error>> {
-    let mut engine = sourcefed_cli::engine(args.job, args.every, &args.state_dir)?;
+    #[cfg(unix)]
+    let hook: Option<Arc<dyn EventBefore>> = args
+        .event_before_socket
+        .zip(args.event_before_plugin)
+        .map(|(socket, plugin)| -> Arc<dyn EventBefore> {
+            Arc::new(ReportingHook {
+                inner: FramedEventBefore::new(socket, plugin),
+            })
+        });
+
+    #[cfg(not(unix))]
+    let hook: Option<Arc<dyn EventBefore>> = {
+        if args.event_before_socket.is_some() {
+            return Err("eventBefore hooks need a Unix socket".into());
+        }
+
+        if args.event_before_plugin.is_some() {
+            return Err("eventBefore hooks need a Unix socket".into());
+        }
+
+        None
+    };
+
+    let mut engine = sourcefed_cli::engine_with_hook(
+        args.job,
+        args.every,
+        &args.state_dir,
+        hook,
+    )?;
     let (sender, receiver) = input_channel();
     let stop = engine.handle();
     let reader = Arc::new(ReaderState::default());
@@ -79,6 +149,7 @@ fn follow(args: Follow) -> Result<(), Box<dyn Error>> {
 
     let mut inputs = Inputs::new(receiver, reader);
     let mut printed = HashSet::new();
+    let mut completed = args.max_polls > 0;
 
     for _ in 0..args.max_polls {
         inputs.apply(&mut engine)?;
@@ -86,11 +157,17 @@ fn follow(args: Follow) -> Result<(), Box<dyn Error>> {
         print_new(&engine, &mut printed)?;
 
         if state != EngineState::Running {
+            completed = false;
+
             break;
         }
     }
 
     inputs.finish(&mut engine)?;
+
+    if completed {
+        eprintln!("sourcefed-core: follow-complete");
+    }
 
     Ok(())
 }
