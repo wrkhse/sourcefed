@@ -4,12 +4,12 @@
 `item.matched` issue events and `issue.comment` comment events with their
 decided fields (`author`, `subject`, `summary`, `at`, and `body` on comments),
 and `error:limit` when the match cap binds. sourcefed#151's framed
-`eventBefore` client carries each event to tack's daemon, which calls the
-chauffeur triage stall.
-[chauffeur#92][chauffeur92]'s `triage` rule denies empty bodies and known bots,
-asks on missing or unlisted `[bot]` authors, and allows a person's comment. No
-P4 code lands until the tack Source SDK slice defines the source-stall
-contract. The [RFC][rfc] tracks the work.
+`eventBefore` client carries events to tack's daemon; only `issue.comment`
+events reach the chauffeur triage stall. [chauffeur#92][chauffeur92]'s
+`triage` rule denies empty comment bodies and known bots, asks on missing or
+unlisted `[bot]` authors, and allows a person's comment. No P4 code lands
+until the tack Source SDK slice defines the source-stall contract. The
+[RFC][rfc] tracks the work.
 
 The prerequisites are on main: sourcefed#151 added `FramedEventBefore` and the
 git-pinned `tack_protocol` client; tack#23 PR1-PR4 put the hook registry and
@@ -44,10 +44,10 @@ annotated and delivered to an agent session.
 flowchart LR
     GitHub["GitHub issues API"] --> Source["github-issues Luau table<br/>barn stall"]
     Source -->|"ctx.emit: author, body, kind"| Core["sourcefed core<br/>PollEngine + FramedEventBefore"]
-    Source -->|"error:limit at 1,000+ matches"| Limit["error:limit<br/>pause signal"]
+    Source -->|"error:limit when more than 1,000 match"| Limit["error:limit<br/>pause signal"]
     Limit --> Core
     Core -->|"Request::Hook eventBefore"| Daemon["tack daemon"]
-    Daemon -->|"framed stall call"| Stall["barn stall<br/>chauffeur triage plugin"]
+    Daemon -->|"framed stall call"| Stall["barn stall<br/>chauffeur triage plugin<br/>comments only"]
     Stall -->|"deny / allow / ask"| Daemon
     Daemon -->|"Reply::Hook"| Core
     Core -->|"drop: id seen; keep: annotated JSON line"| Bridge["sourcefed TS bridge"]
@@ -117,6 +117,10 @@ the hook input. The stall's plugin builds one judgment request with
 [chauffeur#92][chauffeur92] `triage` rule reads `body` and `author` in this
 order:
 
+The stall triages `issue.comment` events only: `item.matched` and
+`error:limit` events return `allow` and are kept, so an issue event with no
+body is never denied.
+
 | Body and author                                                    | Outcome | Event after the verdict                       |
 | ------------------------------------------------------------------ | ------- | --------------------------------------------- |
 | Empty or whitespace-only body                                      | `deny`  | Dropped; id seen, nothing delivered           |
@@ -164,8 +168,9 @@ are dropped with their ids seen; a person's comment is annotated with
 `chauffeurOutcome = allow` and delivered through the TS bridge to an agent
 session; a missing or unlisted `[bot]` author is annotated for review. A
 broken hook keeps the event with a named reason. The CLI harness judges the
-same fixture and the verdicts agree. A poll over 1,000 matching issues emits
-`error:limit` and the pause signal reaches the agent instead of matching events.
+same fixture and the verdicts agree. A poll with more than 1,000 matching
+issues emits `error:limit` and the pause signal reaches the agent instead of
+matching events.
 
 P4 has no executable proof until the tack Source SDK slice lands. Its proofs
 then run in CI; no test, mutant or process-handling run happens on the host,
