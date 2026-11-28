@@ -81,8 +81,9 @@ let engine = sourcefed_cli::engine_with_hook(
 )?;
 ```
 
-`engine` delegates to `engine_with_hook` with no hook. The options and their
-hook are `#[cfg(unix)]`; on other targets the build keeps `AllowAll`.
+`engine` delegates to `engine_with_hook` with no hook. Only the
+`FramedEventBefore` hook is `#[cfg(unix)]`; on other targets the two
+options return an error and the build keeps `AllowAll`.
 
 **Structure.** `follow` takes both hook options or neither, and `parse_job` caps
 the job so a derived timer id stays within the 256-byte event-id bound.
@@ -116,8 +117,7 @@ against a fake tack daemon on a temporary Unix socket:
   `{"fixture":"keep"}` and that the id is pending in the store.
 - `a_dropped_event_is_seen_but_not_pending` asserts the fixture's `drop`
   verdict prints no line, leaves `Store::is_seen` true and
-  `Store::pending` empty; P3's framed tests assert the exact
-  `plugin-drop:p5-fixture` reason.
+  `Store::pending` empty.
 - `a_dropped_id_is_not_re_emitted_after_a_restart` asserts the dropped id
   is absent from a later run on the same state directory.
 - `a_failed_hook_keeps_the_event` drives timeout, peer close and decode
@@ -134,7 +134,9 @@ Core tests in `event_before_framed.rs` drive `decide_before` with
 named reason yields `BeforeDecision::Keep { reason }`: connect,
 connect-timeout, untrusted socket, encode, decode, peer closed, version, id,
 unknown outcome, rewrite refused, invalid annotations, non-string annotation
-and daemon error. The P2 seam tests cover `event-before-error`,
+and daemon error. `drop_reports_the_hook_name` from P3 asserts the exact
+`plugin-drop:<hook>` reason; `follow` passes `p5-fixture`, so the
+drop reason has a failing check. The P2 seam tests cover `event-before-error`,
 `event-before-busy`, `event-before-panic` and `event-before-timeout`.
 
 ### 2. TypeScript: the `core-follow` bridge source
@@ -252,7 +254,8 @@ child and a fake `session.synthetic`:
   is awaited, and that the backoff and five-restart limit hold, with the reason
   in `MonitorView.detail`.
 - `a_clean_exit_respawns_without_backoff_and_a_line_resets_the_count` asserts
-  an immediate respawn and that one delivered line clears earlier failures.
+  an immediate respawn only after the `follow-complete` marker, backoff for
+  an unmarked clean exit, and that one delivered line clears earlier failures.
 - `the_child_gets_only_an_opaque_socket_and_plugin_argument` asserts the argv
   contains `follow`, one `--event-before-socket <path>`, one
   `--event-before-plugin <name>`, and no verdict parsing.
