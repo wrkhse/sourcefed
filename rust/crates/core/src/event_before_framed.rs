@@ -514,6 +514,22 @@ mod tests {
     /// One verdict exchange never waits longer than this in a test.
     const BUDGET: Duration = Duration::from_secs(2);
 
+    #[test]
+    fn a_sub_millisecond_budget_never_opens_a_socket() {
+        let daemon = Daemon::new();
+        daemon.listener.set_nonblocking(true).unwrap();
+        let hook = FramedEventBefore::new(&daemon.socket, "quiet-bots");
+
+        let verdict = hook.verdict(&event(), Duration::from_micros(900));
+
+        assert_eq!(verdict, Err(HOOK_TIMEOUT_REASON.to_owned()));
+        assert_eq!(
+            daemon.listener.accept().unwrap_err().kind(),
+            ErrorKind::WouldBlock,
+            "a sub-millisecond budget must not open a connection"
+        );
+    }
+
     /// A listener on a temporary socket path, removed when the test ends.
     struct Daemon {
         listener: UnixListener,
