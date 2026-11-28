@@ -200,13 +200,19 @@ fn write_frame(
     deadline: Instant,
 ) -> Result<(), String> {
     let mut written = 0;
+    let mut first_write = true;
 
     while written < frame.len() {
-        // Once connected, always attempt the first write. The floor adds at
-        // most 1 ms past the deadline and avoids a zero timeout blocking.
-        let left = deadline
-            .saturating_duration_since(Instant::now())
-            .max(MIN_IO_BUDGET);
+        // The first write after connecting always gets a floored timeout;
+        // later writes keep the single deadline.
+        let left = if first_write {
+            first_write = false;
+            deadline
+                .saturating_duration_since(Instant::now())
+                .max(MIN_IO_BUDGET)
+        } else {
+            io_budget(deadline)?
+        };
         stream
             .set_write_timeout(Some(left))
             .map_err(|_| HOOK_CONNECT_REASON.to_owned())?;
