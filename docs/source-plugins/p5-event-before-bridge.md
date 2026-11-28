@@ -1,19 +1,17 @@
 # P5: eventBefore caller + delivery bridge
 
-**Status: Planned.** `sourcefed-core follow` becomes the production caller of
-the [P3][p3] framed `eventBefore` client, and a thin TypeScript bridge carries
-its JSON lines into the existing OpenCode delivery path. It serves
-[chauffeur#92][issue] piece 1, demo A. No code lands until this page is
-approved. The [RFC][rfc] tracks the wider work.
+**Status: Planned.** `sourcefed-core follow` is the production caller of the
+[P3][p3] framed `eventBefore` client, and a thin TypeScript bridge carries its
+JSON lines into the existing OpenCode delivery path. It serves
+[chauffeur#92][issue] piece 1, demo A. The [RFC][rfc] tracks the wider work.
 
 ## You can
 
 Run one `sourcefed-core follow` against tack's daemon and watch a kept timer
-event arrive in an OpenCode session as a synthetic message, with its hook
-annotations intact. A bot-authored firing is dropped before commit: the id is
-recorded as seen, no line reaches the session. A human firing annotated
-`review=needs-work` is printed, delivered, and only then acknowledged to the
-child that produced it.
+event arrive in an OpenCode session as a synthetic message, with the plugin's
+annotations intact. The P5 fixture plugin `p5-fixture` annotates one firing and
+drops the next: the kept line carries `{"fixture":"keep"}`, and the dropped id
+is recorded as seen with no line reaching the session.
 
 ## The path of a verdict
 
@@ -21,17 +19,17 @@ child that produced it.
 flowchart LR
     Timer["TimerSource<br/>sourcefed-core follow"] --> Engine
     Engine["PollEngine<br/>with_event_before"]
-    Engine --> Client["FramedEventBefore"]
+    Engine --> Client["FramedEventBefore<br/>plugin from config"]
     Client -->|"Request::Hook eventBefore"| Tack["tack daemon"]
-    Tack -->|"stall call"| Stall["quiet-bots stall"]
+    Tack -->|"stall call"| Stall["fixture or chauffeur-triage"]
     Stall -->|"BeforeVerdict"| Tack
     Tack -->|"Reply::Hook"| Client
     Client -->|"Keep / Annotate / Drop"| Engine
-    Engine -->|"NDJSON line"| Bridge["core-follow source<br/>TS daemon"]
+    Engine -->|"NDJSON line"| Bridge["core-follow source<br/>TS provider"]
     Bridge -->|"enqueue"| Queue["event queue"]
     Queue -->|"subscribe"| OC["OpenCodeBridge"]
     OC -->|"session.synthetic"| Session["agent session"]
-    Session -->|"delivery, then monitor.ack"| Bridge
+    Session -->|"delivery, then acknowledgeEvents"| Bridge
     Bridge -->|"ack id on stdin"| Timer
 ```
 
@@ -39,53 +37,65 @@ flowchart LR
 
 ### 1. Rust: `follow` calls eventBefore
 
-`sourcefed-core follow` gains `--event-before-socket <PATH>`. With the option,
-the binary builds `FramedEventBefore::new(path, "quiet-bots")` and passes it to
+`sourcefed-core follow` gains `--event-before-socket <PATH>` and
+`--event-before-plugin <NAME>`; both are required together. The binary builds
+`FramedEventBefore::new(socket, name)` and passes it to
 `PollEngine::with_event_before` with `EVENT_BEFORE_TIMEOUT`. The engine keeps
 its 100 ms budget, its division of that budget across one commit, and every
-named reason from [P3][p3]. Without the option the engine keeps `AllowAll` and
-the current output. The framed client owns the wire; this part constructs it
-and commits what it returns.
+named reason from [P3][p3]. Without both options the engine keeps `AllowAll`
+and the current output. Demo A passes `chauffeur-triage`; P5 tests use the
+`p5-fixture` plugin.
 
 Files: `rust/crates/cli/src/main.rs`, `rust/crates/cli/src/lib.rs`,
 `rust/crates/cli/tests/follow.rs`, `docs/rust-core.md`.
 
 ```bash
-sourcefed-core follow --job demo --every 1 --state-dir state --max-polls 30 \
-  --event-before-socket /tmp/tackd.sock
+sourcefed-core follow --job demo --every 60 --state-dir state --max-polls 30 \
+  --event-before-socket /tmp/tackd.sock \
+  --event-before-plugin p5-fixture
 ```
 
-A kept event is one line on stdout, including the hook's fields:
+A kept event is one line on stdout, including the plugin's fields:
 
 ```json
-{"id":"timer:demo:2026-11-28T00:00:00Z","kind":"timer.fired","subject":{"source":"timer","key":"demo"},"summary":"timer demo fired","at":"2026-11-28T00:00:00Z","annotations":{"review":"needs-work"}}
+{
+  "id": "timer:demo:2026-11-28T00:00:00Z",
+  "kind": "timer.fired",
+  "subject": { "source": "timer", "key": "demo" },
+  "summary": "timer demo fired",
+  "at": "2026-11-28T00:00:00Z",
+  "annotations": { "fixture": "keep" }
+}
 ```
 
 The library seam keeps the binary thin:
 
 ```rust
-let hook = FramedEventBefore::new("/tmp/tackd.sock", "quiet-bots");
+let hook = FramedEventBefore::new("/tmp/tackd.sock", "p5-fixture");
 
 let engine = sourcefed_cli::engine_with_hook(
     "demo".into(),
-    1,
+    60,
     Path::new("state"),
     Some(Arc::new(hook)),
 )?;
 ```
 
-`engine` delegates to `engine_with_hook` with no hook. The option and its hook
-are `#[cfg(unix)]`; on other targets the build keeps `AllowAll`.
+`engine` delegates to `engine_with_hook` with no hook. The options and their
+hook are `#[cfg(unix)]`; on other targets the build keeps `AllowAll`.
 
 **Verified by** the real binary tests in `rust/crates/cli/tests/follow.rs`
 against a fake tack daemon on a temporary Unix socket:
 
-- `a_kept_event_is_printed_with_its_annotations` asserts the exact JSON line,
-  including the `annotations` map, and that the id is pending in the store.
-- `a_dropped_event_is_seen_but_not_pending` asserts no line is printed,
-  `Store::is_seen` is true for the id, and `Store::pending` is empty.
+- `a_kept_event_is_printed_with_its_annotations` asserts the exact line with
+  `{"fixture":"keep"}` and that the id is pending in the store.
+- `a_dropped_event_is_seen_but_not_pending` asserts the fixture's `drop`
+  verdict prints no line, logs `plugin-drop:p5-fixture`, leaves
+  `Store::is_seen` true and `Store::pending` empty.
 - `a_failed_hook_keeps_the_event` drives timeout, peer close and decode
   failures through `follow` and asserts the line is still printed.
+- `the_plugin_name_and_socket_are_required_together` asserts each lone
+  option is rejected.
 
 Core tests in `event_before_framed.rs` drive `decide_before` with
 `FramedEventBefore` over the same local-socket harness and assert that every
@@ -97,79 +107,114 @@ and daemon error. The P2 seam tests cover `event-before-error`,
 
 ### 2. TypeScript: the `core-follow` bridge source
 
-A source definition in the TS daemon owns one `sourcefed-core follow` child.
-Its binary path and tack socket come from configuration
-(`SOURCEFED_CORE_FOLLOW_BIN`, `SOURCEFED_TACK_SOCKET`, both inherited through
-`daemonEnvironment`). The source passes those values to the child as
-`--event-before-socket <PATH>` and reads its stdout as bounded JSON lines.
-Each line becomes a `MonitorEvent` through the runtime's existing sink, then
-the existing subscription path delivers it with `session.synthetic`.
-`acknowledgeEvents` calls a registered callback after that delivery, and the
-bridge writes `ack <id>\n` on the child's stdin only then. An unacknowledged
-id stays pending in the Rust state directory, so the next child run replays it.
+`core-follow` is a source type users see in `SOURCE_TYPES` and create
+through `monitor.create`. Its provider package owns one
+`sourcefed-core follow` child. The binary path, tack socket and plugin name
+come from configuration (`SOURCEFED_CORE_FOLLOW_BIN`,
+`SOURCEFED_TACK_SOCKET`, `SOURCEFED_CORE_FOLLOW_PLUGIN`, all inherited
+through `daemonEnvironment`). The child runs with `--job` and
+`--every` from the source, `--state-dir` under `SOURCEFED_STATE_DIR`
+keyed by monitor id, `--max-polls 65535`, `--event-before-socket <PATH>`
+and `--event-before-plugin <NAME>`. Stdout lines become `MonitorEvent`s
+through the runtime sink, the queue and the subscription path, which delivers
+them with `session.synthetic`. `acknowledgeEvents` calls a registered
+callback after delivery, and the bridge writes `ack <id>\n` on stdin only
+then.
 
-Files: `packages/daemon/src/sources/core-follow.ts` (new),
-`packages/daemon/src/registry.ts`, `packages/daemon/src/types/daemon.ts`,
-`packages/daemon/src/utils/env.ts`, `packages/daemon/src/core-follow.test.ts`,
+The bridge records only acknowledged ids: an unacked replay is emitted again
+and reaches the session; an acked replay is consumed and acked again, which
+matches the daemon's duplicate suppression. An ack sent during shutdown may be
+ignored, and only causes a duplicate delivery.
+
+Files: `providers/core-follow/package.json`, `providers/core-follow/src/index.ts`,
+`providers/core-follow/src/schema.ts`, `providers/core-follow/src/monitor.ts`,
+`providers/core-follow/src/poll.ts`,
+`providers/core-follow/src/core-follow.test.ts`,
+`packages/core/src/sources/types/monitor-source.ts`,
+`packages/daemon/package.json`, `packages/daemon/src/registry.ts`,
+`packages/daemon/src/types/daemon.ts`, `packages/daemon/src/utils/env.ts`,
 `scripts/integration/core-follow.test.mjs`.
 
 ```bash
 SOURCEFED_CORE_FOLLOW_BIN=/opt/sourcefed/sourcefed-core \
 SOURCEFED_TACK_SOCKET=/run/user/1000/tackd.sock \
+SOURCEFED_CORE_FOLLOW_PLUGIN=chauffeur-triage \
 sourcefed daemon
 ```
 
 ```ts
-const { monitor } = await daemon.service.create({
-  name: "core-follow demo",
-  source: { type: "core-follow", job: "demo", every: "1" },
-  delivery: "poll",
+const created = await client.request("monitor.create", {
   target: { kind: "opencode-session", id: sessionID },
+  name: "core-follow demo",
+  sourceType: "core-follow",
+  job: "demo",
+  every: "60",
   pollIntervalSec: 15,
 });
 ```
 
+The provider's poll sets `delivery` to `poll`; the caller sends no
+`delivery` field.
+
 Bounds, all named in one place:
 
-- **Line bytes:** a child line longer than 16 KiB
-  (`MAX_CORE_LINE_BYTES = 16 * 1024`) is rejected with the reason
-  `core-line-too-long`; the reader discards through the next newline within a
-  1 MiB cap and continues. An ack id over 256 bytes is refused with
-  `core-ack-id-too-long` and never written.
-- **Child deadline:** 30 s (`CORE_FOLLOW_IDLE_MS = 30_000`) from spawn or the
-  last complete line. A silent child is killed and restarted.
+- **Line bytes:** the Rust line is bounded by the P3 fields: id, source and
+  subject key at 256 bytes, summary and author at 512, and at most 32
+  annotations of a 64-byte key and a 512-byte value, with no control
+  characters. JSON escaping at most doubles those bytes, so a line is under
+  41 KiB. `MAX_CORE_LINE_BYTES = 64 * 1024` sits above that maximum; a longer
+  line is a corrupt child, rejected as `core-line-too-long` and discarded
+  through its newline within a 1 MiB cap. An id over the 256-byte ack cap is
+  refused at intake as `core-ack-id-too-long` with no delivery, and
+  `ack <id>\n` is at most 261 bytes, within Rust's 512-byte stdin cap.
+- **Child deadline:** `CORE_FOLLOW_IDLE_MS = every * 1000 + CORE_FOLLOW_MARGIN_MS`,
+  with `CORE_FOLLOW_MARGIN_MS = 30_000`; derived from the period because
+  `--every` runs to 3600 s. A child silent for the idle limit is killed and
+  restarted. The limit is checked at `every=60` (90 s).
 - **Process-group reap:** the child is spawned with its own process group;
-  shutdown sends `SIGTERM` to `-pid`, then `SIGKILL` after a 2 s grace, and
-  waits for `exit` before the source closes. No child is left unref'd.
-- **Restart:** backoff 1 s, 2 s, 4 s, 8 s, 16 s, then 30 s, at most 5
-  restarts. Exceeding the limit stops the source with
-  `core-follow-restart-limit` logged once; recreating the monitor resets it.
+  shutdown sends `SIGTERM` to `-pid`, then `SIGKILL` after a 2 s grace,
+  and waits for `exit` before the source closes. No child is left unref'd.
+- **Restart:** `--max-polls 65535`; a clean exit at the limit respawns at once
+  with no backoff. Abnormal exits use backoff 1 s, 2 s, 4 s, 8 s, 16 s, then
+  30 s, at most 5 in a row. A healthy run — one that delivers a line — resets
+  the count, so failures spread over days cannot stop the source. At the limit,
+  `core-follow-restart-limit` appears in `MonitorView.detail` from the
+  source's `detail()`, visible through `monitor.status`, and in the log.
 - **Ack framing:** one line `ack <event-id>\n` per delivered id, serialized,
-  written only after the daemon acknowledges that id; `stop\n` on shutdown.
-  No ack is written on stdout, at startup, or before delivery.
+  written only after `acknowledgeEvents`; `stop\n` on shutdown. No
+  ack is written on stdout, at startup, or before delivery.
 
 The TypeScript side holds no verdict logic: it never imports tack wire types,
 never opens the tack socket and never parses an `eventBefore` outcome. The
-socket is an opaque argument to the Rust child. `package.json` gains no
-dependency.
+socket and plugin name are opaque arguments to the Rust child. No dependency is
+added.
 
-**Verified by** `packages/daemon/src/core-follow.test.ts` with a stub child and
-a fake `session.synthetic`:
+**Verified by** `providers/core-follow/src/core-follow.test.ts` with a stub
+child and a fake `session.synthetic`:
 
 - `an_ack_waits_for_delivery` asserts the delivery callback resolves before
   `ack <id>` appears on stdin, and that withholding the ack replays the same
   line on the next child run.
-- `an_over_long_line_is_rejected_by_name` asserts `core-line-too-long`, that
-  the next valid line is read, and an ack id over 256 bytes is refused.
-- `a_silent_child_is_reaped_and_restarted` asserts the deadline kill reaches
-  the whole process group, `exit` is awaited, and the backoff sequence and
-  five-restart limit hold, with `core-follow-restart-limit` logged.
-- `the_child_gets_only_an_opaque_socket_argument` asserts the argv contains
-  `follow` and one `--event-before-socket <path>` and no verdict parsing.
+- `a_replayed_unacked_event_is_delivered_again` asserts the replay reaches
+  the session, while a replay of an acked id is consumed and acked again.
+- `an_over_long_line_and_an_oversized_id_are_rejected_by_name` asserts
+  `core-line-too-long` above 64 KiB, `core-ack-id-too-long` above 256
+  bytes with no delivery, and that a valid line after both is read.
+- `a_silent_child_is_reaped_and_restarted` asserts the 90 s idle limit at
+  `every=60`, that the kill reaches the whole process group, that `exit`
+  is awaited, and that the backoff and five-restart limit hold, with the reason
+  in `MonitorView.detail`.
+- `a_clean_exit_respawns_without_backoff_and_a_line_resets_the_count` asserts
+  an immediate respawn and that one delivered line clears earlier failures.
+- `the_child_gets_only_an_opaque_socket_and_plugin_argument` asserts the argv
+  contains `follow`, one `--event-before-socket <path>`, one
+  `--event-before-plugin <name>`, and no verdict parsing.
 
-`scripts/integration/core-follow.test.mjs` runs the built daemon with a stub
-child and asserts delivery through the HTTP event stream to a subscriber and
-an ack after the subscriber callback.
+`scripts/integration/core-follow.test.mjs` runs the real built
+`sourcefed-core` binary under the bridge with the existing fake tack socket.
+It asserts a kept event is delivered then acked and does not replay after a
+clean respawn, and that a `drop` verdict delivers nothing and leaves the id
+seen. Demo A remains the joint proof in chauffeur.
 
 ## End to end
 
@@ -177,28 +222,28 @@ The Rust job runs `cargo fmt --check`, `cargo deny`, clippy with warnings
 denied, nextest, doc tests and the docs build on the final tree; mutation
 testing covers the changed Rust files. Real Unix sockets in the existing
 framed-client harness provide the daemon boundary. The Check workflow runs
-`npm run check`, the format gate and the TypeScript integration tests. Demo A
-in [chauffeur#92][issue] is a later slice: a real Timer event crosses this
-bridge into a real OpenCode session.
+`npm run check`, the format gate and the TypeScript integration tests,
+including the real-binary boundary test. Demo A in [chauffeur#92][issue] is the
+joint proof: a real Timer event crosses this bridge into a real OpenCode
+session.
 
 ## Decided
 
-| Choice | Decision | By | When |
-| ------ | -------- | -- | ---- |
-| Caller | The Rust core is the production eventBefore caller; TS only bridges | owner | 2026-11-28 |
-| Dependencies | No new dependency; `tack_protocol` stays git-pinned from [P3][p3] | owner | 2026-11-28 |
-| TS scope | No eventBefore logic, no second framed client in TS, no sourcefed dev dependency in chauffeur | owner | 2026-11-28 |
-| Delivery | Ack on stdin only after `session.synthetic`; delivery stays at-least-once | owner | 2026-11-28 |
-| Trust | TOCTOU against a hostile writer is out of scope; the sourcefed writer is meta-only | owner | 2026-11-28 |
-| Failure policy | A filter failure keeps the event with a named reason, as [P3][p3] records | supervisor | 2026-11-28 |
+| Choice         | Decision                                                                                      | By         | When       |
+| -------------- | --------------------------------------------------------------------------------------------- | ---------- | ---------- |
+| Caller         | The Rust core is the production eventBefore caller; TS only bridges                           | owner      | 2026-11-28 |
+| Plugin name    | `--event-before-plugin` names the hook; demo A uses `chauffeur-triage`                        | manager    | 2026-11-28 |
+| Dependencies   | No new dependency; `tack_protocol` stays git-pinned from [P3][p3]                             | owner      | 2026-11-28 |
+| TS scope       | No eventBefore logic, no second framed client in TS, no sourcefed dev dependency in chauffeur | owner      | 2026-11-28 |
+| Delivery       | Ack on stdin only after `session.synthetic`; delivery stays at-least-once                     | owner      | 2026-11-28 |
+| Trust          | A same-user writer is outside the threat model (tack#23), as P3's socket trust check records  | owner      | 2026-11-28 |
+| Failure policy | A filter failure keeps the event with a named reason, as [P3][p3] records                     | supervisor | 2026-11-28 |
 
 ## Open questions
 
-- Is the hook name fixed to `quiet-bots` for this slice, or a source input?
-  Recommended: fixed, matching the P3 and P4 hook contract.
-- Is the bridge a monitor source `core-follow`, as drawn here, or a daemon
-  worker with no monitor record? Recommended: a monitor source, so the
-  existing queue, target and delivery path carry the events.
+- Recommended: a `core-follow` monitor source in its own provider package, so
+  the queue, target and delivery paths stay shared. The open choice is a daemon
+  worker with no monitor record.
 
 [issue]: https://github.com/wrkhse/chauffeur/issues/92
 [p3]: p3-framed-client.md
