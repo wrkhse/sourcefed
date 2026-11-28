@@ -47,7 +47,7 @@ flowchart LR
     Source -->|"error:limit when more than 1,000 match"| Limit["error:limit<br/>pause signal"]
     Limit --> Core
     Core -->|"Request::Hook eventBefore"| Daemon["tack daemon"]
-    Daemon -->|"framed stall call"| Stall["barn stall<br/>chauffeur plugin<br/>triages comments only"]
+    Daemon -->|"framed stall call"| Stall["barn stall<br/>chauffeur plugin<br/>judges comments, skips others"]
     Stall -->|"deny / allow / ask"| Daemon
     Daemon -->|"Reply::Hook"| Core
     Core -->|"drop: id seen; keep: annotated JSON line"| Bridge["sourcefed TS bridge"]
@@ -114,8 +114,9 @@ framed client tests for the wire, verdict mapping and bounded failure reasons.
 The comment event's `author`, `body` and `kind` reach the chauffeur stall in
 the hook input. The stall's plugin builds one judgment request with
 `hook = "sourcefed.event"` and a subject of `{ author, body, kind }`. The
-[chauffeur#92][chauffeur92] `triage` rule reads `body` and `author` in this
-order:
+plugin calls the judgment engine only for `issue.comment` events. For
+those events, [chauffeur#92][chauffeur92]'s `triage` rule reads `body` and
+`author` in this order:
 
 | Body and author                                                    | Outcome | Event after the verdict                       |
 | ------------------------------------------------------------------ | ------- | --------------------------------------------- |
@@ -124,9 +125,9 @@ order:
 | A name ending in `[bot]`, ignoring ASCII case, or a missing author | `ask`   | Kept with `chauffeurOutcome = ask` for review |
 | Any other author with a non-empty body                             | `allow` | Kept with `chauffeurOutcome = allow`          |
 
-The stall triages `issue.comment` events only: `item.matched` and
-`error:limit` events return `allow` and are kept, so an issue event with no
-body is never denied.
+Other kinds are not judged. `item.matched` and `error:limit` events are kept
+with the annotations `chauffeurTriaged = true` and `chauffeurOutcome = "skip"`,
+so an issue event with no body is never denied by the triage rule.
 
 The plugin maps `deny` to `ctx.drop()` (wire `drop`), and `allow` or `ask`
 to a bounded annotation. A timeout, a busy hook, a decode error or a stalled
@@ -148,6 +149,7 @@ drops on real comments once this source lands.
 | Emit shape        | Real kinds and ids from `providers/github/src/issues/events.ts`: `item.matched:<repo>#<number>:<at>` for issues and `issue.comment:<repo>#<number>:<commentId>` for comments, so cutover delivers nothing twice; events carry `author`, `subject`, `summary`, `at`, and `body` on comments. | manager    | 2026-11-28 |
 | `item.unmatched`  | Deferred. P4's poll reads issues updated since its `updated_at` cursor, so it cannot see a matching issue leave; a full match set in `ctx.state` waits on the tack Source SDK contract.                                                                                                     | supervisor | 2026-11-28 |
 | `error:limit`     | Carried over. When more than 1,000 issues match, P4 emits `kind = "error"`, `id = "error:limit:<at>"` with the summary and body from `providers/github/src/issues/events.ts:93`, so the pause signal survives cutover.                                                                      | supervisor | 2026-11-28 |
+| Webhook delivery  | Deferred. The published TS provider also delivers a new issue comment from a verified `issue_comment` webhook (`providers/github/src/issues/webhook.ts`); P4 polls only until a webhook source slice defines the grant and need.                                                            | supervisor | 2026-11-28 |
 | Cursor bound      | Bound `ctx.state.cursor` at sourcefed's `MAX_POSITION_LEN`, through the `MAX_POSITION_LEN` constant in `sources/github-issues/plugin.luau`.                                                                                                                                                 | supervisor | 2026-11-28 |
 | Barn path         | The table runs in a barn stall at rev `95065f654e109de8153cf97643047be438f485b0`; sourcefed never launches barn and passes no names to the loader.                                                                                                                                          | owner      | 2026-11-28 |
 | Triage verdicts   | chauffeur#92's `triage`: deny an empty body and a known bot, ask a missing or unlisted `[bot]` author, allow a person with a body. Deny drops; allow and ask annotate and keep.                                                                                                             | supervisor | 2026-11-28 |
@@ -160,10 +162,11 @@ host contract. Executable proof waits on the tack Source SDK slice.
 
 ## End to end
 
-The comment proof belongs to chauffeur#92's CI, the consumer of the flow: barn
-and tack are pinned by rev, sourcefed supplies the Luau table and the framed
-client, and chauffeur supplies the stall and its triage rule. Once the tack
-Source SDK lands, a real comment with an empty body and a Dependabot comment
+Proof location follows the Source SDK decision (tack#148 Q6). The comment
+proof uses the flow's real pieces: barn and tack are pinned by rev, sourcefed
+supplies the Luau table and the framed client, and chauffeur supplies the stall
+and its triage rule. Once the tack Source SDK lands, a real comment with an
+empty body and a Dependabot comment
 are dropped with their ids seen; a person's comment is annotated with
 `chauffeurOutcome = allow` and delivered through the TS bridge to an agent
 session; a missing or unlisted `[bot]` author is annotated for review. A
