@@ -229,9 +229,19 @@ fn write_frame(
 fn read_frame(stream: &mut UnixStream, deadline: Instant) -> Result<Value, String> {
     let mut frame = Vec::new();
     let mut chunk = [0_u8; 512];
+    let mut first_read = true;
 
     'frame: loop {
-        let left = io_budget(deadline)?;
+        // The first read after a written frame always gets a floored timeout
+        // so the daemon can answer; later reads keep the single deadline.
+        let left = if first_read {
+            first_read = false;
+            deadline
+                .saturating_duration_since(Instant::now())
+                .max(MIN_IO_BUDGET)
+        } else {
+            io_budget(deadline)?
+        };
         stream
             .set_read_timeout(Some(left))
             .map_err(|_| HOOK_CONNECT_REASON.to_owned())?;
@@ -553,6 +563,18 @@ mod tests {
         peer.read_exact(&mut received).unwrap();
 
         assert_eq!(received.as_slice(), frame);
+    }
+
+    #[test]
+    fn a_connected_stream_reads_its_reply_after_the_deadline() {
+        let (mut client, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(b"{\"ok\":true}\n").unwrap();
+        let deadline = Instant::now();
+
+        assert_eq!(
+            read_frame(&mut client, deadline).unwrap(),
+            serde_json::json!({ "ok": true })
+        );
     }
 
     /// A listener on a temporary socket path, removed when the test ends.
