@@ -260,7 +260,7 @@ enum Reply {
 #[cfg(test)]
 #[cfg(unix)]
 fn serve(
-    daemon: FakeDaemon,
+    listener: UnixListener,
     reply: Reply,
 ) -> (JoinHandle<Vec<String>>, Arc<AtomicBool>) {
     let stop = Arc::new(AtomicBool::new(false));
@@ -270,12 +270,11 @@ fn serve(
         .unwrap_or_else(Instant::now);
 
     let worker = thread::spawn(move || {
-        daemon.listener.set_nonblocking(true).unwrap();
+        listener.set_nonblocking(true).unwrap();
         let mut ids = Vec::new();
 
         loop {
-            let Some(mut stream) =
-                accept_bounded(&daemon.listener, &worker_stop, deadline)
+            let Some(mut stream) = accept_bounded(&listener, &worker_stop, deadline)
             else {
                 return ids;
             };
@@ -354,6 +353,11 @@ fn accept_bounded(
 #[cfg(test)]
 #[cfg(unix)]
 fn follow_with_hook(dir: &Path, socket: &Path, max_polls: u32) -> ChildGuard {
+    assert!(
+        socket.exists(),
+        "hook socket missing before child spawn: {socket:?}"
+    );
+
     let child = Command::new(env!("CARGO_BIN_EXE_sourcefed-core"))
         .args(["follow", "--job", "fixture", "--every", "1"])
         .arg("--state-dir")
@@ -505,7 +509,7 @@ fn a_kept_event_is_printed_with_its_annotations() {
     let daemon = FakeDaemon::new();
     let socket = daemon.socket.clone();
     let (worker, stop) = serve(
-        daemon,
+        daemon.listener,
         Reply::Verdict(json!({
             "kind": "annotate",
             "fields": { "fixture": "keep" },
@@ -549,7 +553,8 @@ fn a_dropped_event_is_seen_but_not_pending() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::new();
     let socket = daemon.socket.clone();
-    let (worker, stop) = serve(daemon, Reply::Verdict(json!({ "kind": "drop" })));
+    let (worker, stop) =
+        serve(daemon.listener, Reply::Verdict(json!({ "kind": "drop" })));
 
     let mut child = follow_with_hook(dir.path(), &socket, 2);
     let stdout = BufReader::new(child.stdout().unwrap());
@@ -621,7 +626,7 @@ fn a_failed_hook_keeps_the_event() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = FakeDaemon::new();
         let socket = daemon.socket.clone();
-        let (worker, stop) = serve(daemon, reply);
+        let (worker, stop) = serve(daemon.listener, reply);
 
         let mut child = follow_with_hook(dir.path(), &socket, 2);
         let stdout = BufReader::new(child.stdout().unwrap());
@@ -758,7 +763,8 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::new();
     let socket = daemon.socket.clone();
-    let (worker, stop) = serve(daemon, Reply::Verdict(json!({ "kind": "drop" })));
+    let (worker, stop) =
+        serve(daemon.listener, Reply::Verdict(json!({ "kind": "drop" })));
 
     let mut first = follow_with_hook(dir.path(), &socket, 2);
     let stdout = BufReader::new(first.stdout().unwrap());
@@ -806,7 +812,8 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
 
     let daemon = FakeDaemon::new();
     let socket = daemon.socket.clone();
-    let (worker, stop) = serve(daemon, Reply::Verdict(json!({ "kind": "allow" })));
+    let (worker, stop) =
+        serve(daemon.listener, Reply::Verdict(json!({ "kind": "allow" })));
 
     let mut second = follow_with_hook(dir.path(), &socket, 2);
     let stdout = BufReader::new(second.stdout().unwrap());

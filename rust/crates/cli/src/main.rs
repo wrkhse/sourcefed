@@ -94,8 +94,8 @@ impl EventBefore for ReportingHook {
         let parent = self.socket.parent();
         eprintln!(
             "sourcefed-core: event-before-diag home={home:?} \
-             socket={:?} meta={:?} parent={:?} parent_meta={:?}",
-            self.socket,
+             socket={} meta={:?} parent={:?} parent_meta={:?}",
+            self.socket.display(),
             describe(self.socket.as_path()),
             parent,
             parent.map(describe),
