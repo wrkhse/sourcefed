@@ -1032,6 +1032,55 @@ mod tests {
         assert_eq!(f.engine.pending(), Some(expected));
     }
 
+    struct CountingHook {
+        calls: Arc<AtomicUsize>,
+        ids: Arc<Mutex<Vec<EventId>>>,
+    }
+
+    impl EventBefore for CountingHook {
+        fn verdict(
+            &self,
+            event: &Event,
+            _budget: Duration,
+        ) -> Result<BeforeVerdict, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.ids.lock().unwrap().push(event.id().clone());
+
+            Ok(BeforeVerdict::Keep)
+        }
+    }
+
+    #[test]
+    fn a_replayed_seen_id_makes_no_second_hook_call() {
+        let fresh = event("replayed", None);
+        let first =
+            PollOutcome::new(vec![fresh.clone()], cursor(), Next::Due(at(5)))
+                .unwrap();
+        let replay = PollOutcome::new(
+            vec![fresh.clone()],
+            Position::new("next".into()).unwrap(),
+            Next::Done,
+        )
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let ids = Arc::new(Mutex::new(Vec::new()));
+        let mut f = Fixture::with_hook(
+            5,
+            vec![Ok(first), Ok(replay)],
+            Arc::new(CountingHook {
+                calls: calls.clone(),
+                ids: ids.clone(),
+            }),
+            EVENT_BEFORE_TIMEOUT,
+        );
+
+        assert_eq!(f.engine.run(1).unwrap(), EngineState::Ended);
+        assert_eq!(f.requests().len(), 2);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(*ids.lock().unwrap(), vec![fresh.id().clone()]);
+        assert_eq!(f.engine.pending(), Some(VecDeque::from([fresh])));
+    }
+
     #[test]
     fn ack_removes_only_matching_events_from_the_engines_key() {
         let first = event("first", None);
