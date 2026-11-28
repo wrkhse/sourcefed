@@ -1496,3 +1496,23 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_job_is_rejected() {
+        assert_eq!(parse_job(""), Err("job is empty".to_owned()));
+    }
+
+    #[test]
+    fn a_job_over_the_cap_is_rejected() {
+        let over = "x".repeat(MAX_JOB_LEN.saturating_add(1));
+
+        assert_eq!(
+            parse_job(&over),
+            Err(format!("job exceeds {MAX_JOB_LEN} bytes"))
+        );
+    }
+}

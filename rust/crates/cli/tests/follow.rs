@@ -3,13 +3,17 @@
 use std::collections::HashSet;
 #[cfg(unix)]
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::iter;
 #[cfg(unix)]
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+#[cfg(unix)]
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -170,6 +174,7 @@ fn remaining_ids(rx: &Receiver<String>, deadline: Instant) -> Vec<String> {
 }
 
 /// Joins a helper thread before `deadline`, so a stuck daemon fails its test.
+#[cfg(test)]
 #[cfg(unix)]
 fn join_bounded<T: Send + 'static>(handle: JoinHandle<T>, deadline: Instant) -> T {
     loop {
@@ -188,7 +193,8 @@ fn join_bounded<T: Send + 'static>(handle: JoinHandle<T>, deadline: Instant) -> 
     }
 }
 
-/// A one-connection tack daemon on a temporary Unix socket.
+/// A tack daemon on a temporary Unix socket.
+#[cfg(test)]
 #[cfg(unix)]
 struct FakeDaemon {
     listener: UnixListener,
@@ -196,6 +202,7 @@ struct FakeDaemon {
     _dir: tempfile::TempDir,
 }
 
+#[cfg(test)]
 #[cfg(unix)]
 impl FakeDaemon {
     fn new() -> Self {
@@ -211,7 +218,8 @@ impl FakeDaemon {
     }
 }
 
-/// What the fake daemon writes on one connection.
+/// What the fake daemon writes on every connection.
+#[cfg(test)]
 #[cfg(unix)]
 enum Reply {
     /// The tagged wire outcome placed inside one hook reply.
@@ -224,15 +232,28 @@ enum Reply {
     Close,
 }
 
-/// Serves one connection per reply and returns the IDs it saw.
+/// Serves every connection until `stop` is set, returning the IDs it saw.
+#[cfg(test)]
 #[cfg(unix)]
-fn serve(daemon: FakeDaemon, replies: Vec<Reply>) -> JoinHandle<Vec<String>> {
-    thread::spawn(move || {
-        let deadline = Instant::now() + LONG_WAIT;
+fn serve(
+    daemon: FakeDaemon,
+    reply: Reply,
+) -> (JoinHandle<Vec<String>>, Arc<AtomicBool>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop);
+    let deadline = Instant::now() + LONG_WAIT;
+
+    let worker = thread::spawn(move || {
+        daemon.listener.set_nonblocking(true).unwrap();
         let mut ids = Vec::new();
 
-        for reply in replies {
-            let mut stream = accept_bounded(&daemon.listener, deadline);
+        loop {
+            let Some(mut stream) =
+                accept_bounded(&daemon.listener, &worker_stop, deadline)
+            else {
+                return ids;
+            };
+
             stream.set_read_timeout(Some(SHORT_WAIT)).unwrap();
 
             let request = {
@@ -252,7 +273,7 @@ fn serve(daemon: FakeDaemon, replies: Vec<Reply>) -> JoinHandle<Vec<String>> {
             let id = request["call"]["input"]["id"].as_str().unwrap().to_owned();
             ids.push(id);
 
-            match reply {
+            match &reply {
                 Reply::Verdict(outcome) => {
                     let reply = json!({
                         "kind": "hook",
@@ -273,22 +294,26 @@ fn serve(daemon: FakeDaemon, replies: Vec<Reply>) -> JoinHandle<Vec<String>> {
                 Reply::Close => {}
             }
         }
+    });
 
-        ids
-    })
+    (worker, stop)
 }
 
-/// Accepts one client before `deadline`, polling rather than blocking.
+/// Accepts one client before `deadline`, or none once `stop` is set.
+#[cfg(test)]
 #[cfg(unix)]
 fn accept_bounded(
     listener: &UnixListener,
+    stop: &AtomicBool,
     deadline: Instant,
-) -> std::os::unix::net::UnixStream {
-    listener.set_nonblocking(true).unwrap();
-
+) -> Option<UnixStream> {
     loop {
+        if stop.load(Ordering::SeqCst) {
+            return None;
+        }
+
         match listener.accept() {
-            Ok((stream, _)) => return stream,
+            Ok((stream, _)) => return Some(stream),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 assert!(Instant::now() < deadline, "fake daemon saw no connection");
 
@@ -300,6 +325,7 @@ fn accept_bounded(
 }
 
 /// Runs `follow` with one hook and no stdin input.
+#[cfg(test)]
 #[cfg(unix)]
 fn follow_with_hook(dir: &Path, socket: &Path, max_polls: u32) -> ChildGuard {
     let child = Command::new(env!("CARGO_BIN_EXE_sourcefed-core"))
@@ -323,6 +349,7 @@ fn follow_with_hook(dir: &Path, socket: &Path, max_polls: u32) -> ChildGuard {
 }
 
 /// The position key `follow --job fixture` writes under.
+#[cfg(test)]
 #[cfg(unix)]
 fn follow_key() -> PositionKey {
     PositionKey {
@@ -421,12 +448,12 @@ fn a_kept_event_is_printed_with_its_annotations() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::new();
     let socket = daemon.socket.clone();
-    let worker = serve(
+    let (worker, stop) = serve(
         daemon,
-        vec![Reply::Verdict(json!({
+        Reply::Verdict(json!({
             "kind": "annotate",
             "fields": { "fixture": "keep" },
-        }))],
+        })),
     );
 
     let mut child = follow_with_hook(dir.path(), &socket, 2);
@@ -445,10 +472,11 @@ fn a_kept_event_is_printed_with_its_annotations() {
 
     assert!(child.wait_bounded(Instant::now() + SHORT_WAIT).success());
     events.join_bounded(Instant::now() + SHORT_WAIT);
+    stop.store(true, Ordering::SeqCst);
 
     let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
-    assert_eq!(ids, [id.clone()]);
+    assert_eq!(ids.first(), Some(&id));
 
     let store = Store::open(dir.path()).unwrap();
     let pending = store.pending(&follow_key()).unwrap();
@@ -457,13 +485,13 @@ fn a_kept_event_is_printed_with_its_annotations() {
     assert_eq!(pending.front().unwrap().id().as_str(), id);
 }
 
-#[cfg(unix)]
 #[test]
+#[cfg(unix)]
 fn a_dropped_event_is_seen_but_not_pending() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = FakeDaemon::new();
     let socket = daemon.socket.clone();
-    let worker = serve(daemon, vec![Reply::Verdict(json!({ "kind": "drop" }))]);
+    let (worker, stop) = serve(daemon, Reply::Verdict(json!({ "kind": "drop" })));
 
     let mut child = follow_with_hook(dir.path(), &socket, 2);
     let stdout = BufReader::new(child.stdout().unwrap());
@@ -478,10 +506,11 @@ fn a_dropped_event_is_seen_but_not_pending() {
 
     assert!(child.wait_bounded(Instant::now() + SHORT_WAIT).success());
     events.join_bounded(Instant::now() + SHORT_WAIT);
+    stop.store(true, Ordering::SeqCst);
 
     let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
-    assert_eq!(ids.len(), 1);
+    assert!(!ids.is_empty());
     let id = EventId::new(ids.into_iter().next().unwrap()).unwrap();
 
     let store = Store::open(dir.path()).unwrap();
@@ -502,7 +531,7 @@ fn a_failed_hook_keeps_the_event() {
         let dir = tempfile::tempdir().unwrap();
         let daemon = FakeDaemon::new();
         let socket = daemon.socket.clone();
-        let worker = serve(daemon, vec![reply]);
+        let (worker, stop) = serve(daemon, reply);
 
         let mut child = follow_with_hook(dir.path(), &socket, 2);
         let stdout = BufReader::new(child.stdout().unwrap());
@@ -510,11 +539,20 @@ fn a_failed_hook_keeps_the_event() {
         let description = format!("the event kept after a {kind}");
         let line = recv_line(&events.rx, Instant::now() + SHORT_WAIT, &description);
         let event: Value = serde_json::from_str(&line).unwrap();
+        let at = event["at"].as_str().unwrap();
 
-        assert_eq!(event["kind"], json!("timer.fired"));
+        assert_eq!(event["id"], format!("timer:fixture:{at}"));
+        assert_eq!(event["kind"], "timer.fired");
+        assert_eq!(
+            event["subject"],
+            json!({ "source": "timer", "key": "fixture" })
+        );
+        assert_eq!(event["summary"], format!("timer fixture fired at {at}"));
+        assert!(at.contains('T') && at.ends_with('Z'), "at is {at:?}");
 
         assert!(child.wait_bounded(Instant::now() + SHORT_WAIT).success());
         events.join_bounded(Instant::now() + SHORT_WAIT);
+        stop.store(true, Ordering::SeqCst);
         join_bounded(worker, Instant::now() + SHORT_WAIT);
     }
 }
@@ -546,7 +584,7 @@ fn the_plugin_name_and_socket_are_required_together() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
 
-        assert!(!output.status.success(), "stderr: {stderr}");
+        assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
         assert!(stderr.contains(missing), "stderr: {stderr}");
     }
 }
@@ -564,12 +602,12 @@ fn a_job_over_the_cap_is_rejected() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
 
-    assert!(!output.status.success(), "stderr: {stderr}");
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
     assert!(stderr.contains("job exceeds 200 bytes"), "stderr: {stderr}");
 
-    let exact = "x".repeat(MAX_JOB_LEN);
+    let job = "x".repeat(MAX_JOB_LEN);
     let child = Command::new(env!("CARGO_BIN_EXE_sourcefed-core"))
-        .args(["follow", "--job", &exact, "--every", "1"])
+        .args(["follow", "--job", &job, "--every", "1"])
         .arg("--state-dir")
         .arg(dir.path())
         .args(["--max-polls", "2"])
@@ -592,8 +630,106 @@ fn a_job_over_the_cap_is_rejected() {
     let event: Value = serde_json::from_str(&line).unwrap();
     let id = event["id"].as_str().unwrap();
 
+    assert_eq!(id, format!("timer:{job}:{}", event["at"].as_str().unwrap()));
     assert!(id.len() <= 256, "id is {} bytes", id.len());
 
     assert!(child.wait_bounded(Instant::now() + SHORT_WAIT).success());
     events.join_bounded(Instant::now() + SHORT_WAIT);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_dropped_id_is_not_re_emitted_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = FakeDaemon::new();
+    let socket = daemon.socket.clone();
+    let (worker, stop) = serve(daemon, Reply::Verdict(json!({ "kind": "drop" })));
+
+    let mut first = follow_with_hook(dir.path(), &socket, 2);
+    let stdout = BufReader::new(first.stdout().unwrap());
+    let events = line_receiver(stdout);
+    let printed = remaining_ids(&events.rx, Instant::now() + LONG_WAIT);
+
+    assert!(
+        printed.is_empty(),
+        "a dropped event was printed: {printed:?}"
+    );
+
+    assert!(first.wait_bounded(Instant::now() + SHORT_WAIT).success());
+    events.join_bounded(Instant::now() + SHORT_WAIT);
+    stop.store(true, Ordering::SeqCst);
+
+    let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
+
+    assert!(!ids.is_empty());
+    let dropped = ids.into_iter().next().unwrap();
+
+    let daemon = FakeDaemon::new();
+    let socket = daemon.socket.clone();
+    let (worker, stop) = serve(daemon, Reply::Verdict(json!({ "kind": "allow" })));
+
+    let mut second = follow_with_hook(dir.path(), &socket, 2);
+    let stdout = BufReader::new(second.stdout().unwrap());
+    let events = line_receiver(stdout);
+    let printed = remaining_ids(&events.rx, Instant::now() + LONG_WAIT);
+
+    assert!(second.wait_bounded(Instant::now() + LONG_WAIT).success());
+    events.join_bounded(Instant::now() + LONG_WAIT);
+    stop.store(true, Ordering::SeqCst);
+    join_bounded(worker, Instant::now() + SHORT_WAIT);
+
+    assert!(!printed.is_empty());
+    assert!(
+        !printed.contains(&dropped),
+        "the dropped id {dropped} was printed again"
+    );
+}
+
+#[test]
+fn an_empty_job_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_sourcefed-core"))
+        .args(["follow", "--job", "", "--every", "1"])
+        .arg("--state-dir")
+        .arg(dir.path())
+        .args(["--max-polls", "1"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains("job is empty"), "stderr: {stderr}");
+}
+
+#[test]
+fn a_max_polls_exit_prints_the_completion_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_sourcefed-core"))
+            .args(["follow", "--job", "fixture", "--every", "1"])
+            .arg("--state-dir")
+            .arg(dir.path())
+            .args(["--max-polls", "2"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    drop(child.stdin());
+
+    assert!(child.wait_bounded(Instant::now() + LONG_WAIT).success());
+
+    let mut stderr = String::new();
+
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+
+    assert_eq!(stderr.trim(), "sourcefed-core: follow-complete");
 }

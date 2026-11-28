@@ -118,6 +118,7 @@ fn follow(args: Follow) -> Result<(), Box<dyn Error>> {
 
     let mut inputs = Inputs::new(receiver, reader);
     let mut printed = HashSet::new();
+    let mut completed = args.max_polls > 0;
 
     for _ in 0..args.max_polls {
         inputs.apply(&mut engine)?;
@@ -125,11 +126,17 @@ fn follow(args: Follow) -> Result<(), Box<dyn Error>> {
         print_new(&engine, &mut printed)?;
 
         if state != EngineState::Running {
+            completed = false;
+
             break;
         }
     }
 
     inputs.finish(&mut engine)?;
+
+    if completed {
+        eprintln!("sourcefed-core: follow-complete");
+    }
 
     Ok(())
 }
