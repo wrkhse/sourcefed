@@ -301,16 +301,10 @@ session.
 | Trust          | A same-user writer is outside the threat model (tack#23), as P3's socket trust check records           | owner      | 2026-11-28 |
 | Failure policy | A filter failure keeps the event with a named reason, as [P3][p3] records                              | supervisor | 2026-11-28 |
 | Surface        | `core-follow` registers only with `SOURCEFED_CORE_FOLLOW_BIN`; no guide or skills entry before cutover | manager    | 2026-11-28 |
+| Seen-check     | `store.is_seen` before `decide_before` so a replayed id makes no hook call                             | manager    | 2026-11-29 |
 
 P5 leaves no open question: `core-follow` is a provider package in
 `SOURCE_MAP` that shares the daemon's queue, target and delivery paths.
-
-## Consider
-
-`PollEngine::commit` calls `decide_before` before the seen-check, so a source
-that replays seen ids would trigger a hook call each poll; a `store.is_seen`
-check before `decide_before` is the cheap fix, deferred to P6 / replaying
-sources.
 
 [issue]: https://github.com/wrkhse/chauffeur/issues/92
 [p3]: p3-framed-client.md

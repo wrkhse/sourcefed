@@ -21,6 +21,8 @@ stall-originated control frames at barn rev
 
 ## Depends on
 
+It depends on the Rust core checking `store.is_seen` before `decide_before`, so a replayed boundary item makes no second hook or judge call.
+
 tack's Source SDK does not yet define the source-stall contract: the poll
 trigger, `ctx.emit`, `ctx.state`, `ctx.input` and the `http` need. sourcefed's
 CI has no Luau runner. This is [RFC #56][rfc]'s "Source SDK" roadmap line. P4

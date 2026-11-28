@@ -432,6 +432,10 @@ impl<S: StateStore> PollEngine<S> {
                 return Ok(());
             }
 
+            if self.store.is_seen(&self.key, event.id()) {
+                continue;
+            }
+
             let budget = deadline.saturating_duration_since(Instant::now());
 
             match decide_before(
@@ -1030,6 +1034,102 @@ mod tests {
         let expected = VecDeque::from([first, third, second]);
 
         assert_eq!(f.engine.pending(), Some(expected));
+    }
+
+    struct CountingHook {
+        calls: Arc<AtomicUsize>,
+        ids: Arc<Mutex<Vec<EventId>>>,
+    }
+
+    impl EventBefore for CountingHook {
+        fn verdict(
+            &self,
+            event: &Event,
+            _budget: Duration,
+        ) -> Result<BeforeVerdict, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.ids.lock().unwrap().push(event.id().clone());
+
+            Ok(BeforeVerdict::Keep)
+        }
+    }
+
+    #[test]
+    fn a_replayed_seen_id_makes_no_second_hook_call() {
+        let fresh = event("replayed", None);
+        let first =
+            PollOutcome::new(vec![fresh.clone()], cursor(), Next::Due(at(5)))
+                .unwrap();
+        let replay = PollOutcome::new(
+            vec![fresh.clone()],
+            Position::new("next".into()).unwrap(),
+            Next::Done,
+        )
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let ids = Arc::new(Mutex::new(Vec::new()));
+        let mut f = Fixture::with_hook(
+            5,
+            vec![Ok(first), Ok(replay)],
+            Arc::new(CountingHook {
+                calls: calls.clone(),
+                ids: ids.clone(),
+            }),
+            EVENT_BEFORE_TIMEOUT,
+        );
+
+        assert_eq!(f.engine.run(4).unwrap(), EngineState::Ended);
+        assert_eq!(f.requests().len(), 2);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(*ids.lock().unwrap(), vec![fresh.id().clone()]);
+        assert_eq!(f.engine.pending(), Some(VecDeque::from([fresh])));
+    }
+
+    struct CountingDropHook {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl EventBefore for CountingDropHook {
+        fn verdict(
+            &self,
+            _event: &Event,
+            _budget: Duration,
+        ) -> Result<BeforeVerdict, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+
+            Ok(BeforeVerdict::Drop {
+                reason: "bot author".into(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_replayed_dropped_id_makes_no_second_hook_call() {
+        let dropped = event("dropped", None);
+        let first =
+            PollOutcome::new(vec![dropped.clone()], cursor(), Next::Due(at(5)))
+                .unwrap();
+        let replay = PollOutcome::new(
+            vec![dropped.clone()],
+            Position::new("next".into()).unwrap(),
+            Next::Done,
+        )
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut f = Fixture::with_hook(
+            5,
+            vec![Ok(first), Ok(replay)],
+            Arc::new(CountingDropHook {
+                calls: calls.clone(),
+            }),
+            EVENT_BEFORE_TIMEOUT,
+        );
+
+        assert_eq!(f.engine.run(4).unwrap(), EngineState::Ended);
+        assert_eq!(f.requests().len(), 2);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(f.engine.pending(), None);
+        assert!(f.engine.store.is_seen(&key(), dropped.id()));
     }
 
     #[test]
