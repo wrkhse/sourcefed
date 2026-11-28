@@ -7,6 +7,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::iter;
 #[cfg(test)]
 #[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
+#[cfg(test)]
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
