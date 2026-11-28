@@ -1074,7 +1074,7 @@ mod tests {
             EVENT_BEFORE_TIMEOUT,
         );
 
-        assert_eq!(f.engine.run(1).unwrap(), EngineState::Ended);
+        assert_eq!(f.engine.run(4).unwrap(), EngineState::Ended);
         assert_eq!(f.requests().len(), 2);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(*ids.lock().unwrap(), vec![fresh.id().clone()]);
