@@ -90,14 +90,19 @@ against a fake tack daemon on a temporary Unix socket:
 - `a_kept_event_is_printed_with_its_annotations` asserts the exact line with
   `{"fixture":"keep"}` and that the id is pending in the store.
 - `a_dropped_event_is_seen_but_not_pending` asserts the fixture's `drop`
-  verdict prints no line, logs `plugin-drop:p5-fixture`, leaves
-  `Store::is_seen` true and `Store::pending` empty.
+  verdict prints no line, leaves `Store::is_seen` true and
+  `Store::pending` empty; P3's framed tests assert the exact
+  `plugin-drop:p5-fixture` reason.
+- `a_dropped_id_is_not_re_emitted_after_a_restart` asserts the dropped id
+  is absent from a later run on the same state directory.
 - `a_failed_hook_keeps_the_event` drives timeout, peer close and decode
-  failures through `follow` and asserts the line is still printed.
+  failures through `follow`, asserts the full printed line in each, and
+  leaves the exact named reasons to P3's framed tests.
 - `the_plugin_name_and_socket_are_required_together` asserts each lone
-  option is rejected.
+  option is rejected; the assertion lives once on this page.
+- `an_empty_job_is_rejected` asserts the exact `job is empty` message.
 - `a_job_over_the_cap_is_rejected` asserts a 201-byte `--job` fails before
-  polling and that a 200-byte job emits an id within the 256-byte cap.
+  polling and that a 200-byte job emits the exact id for its job and instant.
 
 Core tests in `event_before_framed.rs` drive `decide_before` with
 `FramedEventBefore` over the same local-socket harness and assert that every
@@ -190,11 +195,13 @@ Bounds, all named in one place:
   shutdown sends `SIGTERM` to `-pid`, then `SIGKILL` after a 2 s grace,
   and waits for `exit` before the source closes. No child is left unref'd.
 - **Restart:** `--max-polls 65535`; a clean exit at the limit respawns at once
-  with no backoff. Abnormal exits use backoff 1 s, 2 s, 4 s, 8 s, 16 s, then
-  30 s, at most 5 in a row. A healthy run — one that delivers a line — resets
-  the count, so failures spread over days cannot stop the source. At the limit,
-  `core-follow-restart-limit` appears in `MonitorView.detail` from the
-  source's `detail()`, visible through `monitor.status`, and in the log.
+  with no backoff only when `follow` wrote its `follow-complete` marker
+  on stderr. Every other exit, including a clean one without that marker, uses
+  backoff 1 s, 2 s, 4 s, 8 s, 16 s, then 30 s, at most 5 in a row. A healthy
+  run — one that delivers a line — resets the count, so failures spread over
+  days cannot stop the source. At the limit, `core-follow-restart-limit`
+  appears in `MonitorView.detail` from the source's `detail()`,
+  visible through `monitor.status`, and in the log.
 - **Ack framing:** one line `ack <event-id>\n` per delivered id, serialized,
   written only after `acknowledgeEvents`; `stop\n` on shutdown. No
   ack is written on stdout, at startup, or before delivery.
@@ -230,9 +237,11 @@ child and a fake `session.synthetic`:
 
 `scripts/integration/core-follow.test.mjs` runs the real built
 `sourcefed-core` binary under the bridge with the existing fake tack socket.
-It asserts a kept event is delivered then acked and does not replay after a
-clean respawn, and that a `drop` verdict delivers nothing and leaves the id
-seen. Demo A remains the joint proof in chauffeur.
+It asserts a kept event reaches a subscriber through the HTTP event stream,
+that `acknowledgeEvents` writes the child ack only after the subscriber
+callback resolves, that no ack means redelivery, and that a clean respawn
+does not replay an acked event while a `drop` verdict delivers nothing
+and leaves the id seen. Demo A remains the joint proof in chauffeur.
 
 ## End to end
 
@@ -258,11 +267,8 @@ session.
 | Failure policy | A filter failure keeps the event with a named reason, as [P3][p3] records                              | supervisor | 2026-11-28 |
 | Surface        | `core-follow` registers only with `SOURCEFED_CORE_FOLLOW_BIN`; no guide or skills entry before cutover | manager    | 2026-11-28 |
 
-## Open questions
-
-- Recommended: a `core-follow` monitor source in its own provider package, so
-  the queue, target and delivery paths stay shared. The open choice is a daemon
-  worker with no monitor record.
+P5 leaves no open question: `core-follow` is a provider package in
+`SOURCE_MAP` that shares the daemon's queue, target and delivery paths.
 
 [issue]: https://github.com/wrkhse/chauffeur/issues/92
 [p3]: p3-framed-client.md
