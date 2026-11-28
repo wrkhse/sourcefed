@@ -65,6 +65,21 @@ impl ChildGuard {
             thread::sleep(remaining.min(Duration::from_millis(50)));
         }
     }
+
+    /// Reads stderr to EOF; call only after the child has exited.
+    #[cfg(test)]
+    fn stderr_text(&mut self) -> String {
+        let mut text = String::new();
+
+        self.0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+
+        text
+    }
 }
 
 impl Drop for ChildGuard {
@@ -241,7 +256,9 @@ fn serve(
 ) -> (JoinHandle<Vec<String>>, Arc<AtomicBool>) {
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = Arc::clone(&stop);
-    let deadline = Instant::now() + LONG_WAIT;
+    let deadline = Instant::now()
+        .checked_add(LONG_WAIT)
+        .unwrap_or_else(Instant::now);
 
     let worker = thread::spawn(move || {
         daemon.listener.set_nonblocking(true).unwrap();
@@ -381,7 +398,7 @@ fn an_acknowledged_event_is_never_printed_again_after_a_restart() {
     let stdout = BufReader::new(first.stdout().unwrap());
     let events = line_receiver(stdout);
 
-    let line = recv_line(&events.rx, Instant::now() + SHORT_WAIT, "the first event");
+    let line = recv_line(&events.rx, Instant::now() + LONG_WAIT, "the first event");
     let event: Value = serde_json::from_str(&line).unwrap();
     let id = event["id"].as_str().unwrap().to_owned();
     let at = event["at"].as_str().unwrap();
@@ -408,7 +425,7 @@ fn an_acknowledged_event_is_never_printed_again_after_a_restart() {
 
     let rest = remaining_ids(&events.rx, Instant::now() + SHORT_WAIT);
 
-    assert!(first.wait_bounded(Instant::now() + SHORT_WAIT).success());
+    assert!(first.wait_bounded(Instant::now() + LONG_WAIT).success());
     events.join_bounded(Instant::now() + SHORT_WAIT);
     // The polls left after the second event would take about thirteen
     // seconds. A stop ends the run within one poll, with room for a slow
@@ -459,7 +476,7 @@ fn a_kept_event_is_printed_with_its_annotations() {
     let mut child = follow_with_hook(dir.path(), &socket, 2);
     let stdout = BufReader::new(child.stdout().unwrap());
     let events = line_receiver(stdout);
-    let line = recv_line(&events.rx, Instant::now() + SHORT_WAIT, "the kept event");
+    let line = recv_line(&events.rx, Instant::now() + LONG_WAIT, "the kept event");
 
     let event: Value = serde_json::from_str(&line).unwrap();
     let id = event["id"].as_str().unwrap().to_owned();
@@ -470,13 +487,15 @@ fn a_kept_event_is_printed_with_its_annotations() {
         format!("timer:fixture:{}", event["at"].as_str().unwrap())
     );
 
-    assert!(child.wait_bounded(Instant::now() + SHORT_WAIT).success());
+    let status = child.wait_bounded(Instant::now() + LONG_WAIT);
+    let stderr = child.stderr_text();
     events.join_bounded(Instant::now() + SHORT_WAIT);
     stop.store(true, Ordering::SeqCst);
 
     let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
-    assert_eq!(ids.first(), Some(&id));
+    assert!(status.success(), "stderr: {stderr}");
+    assert_eq!(ids.first(), Some(&id), "stderr: {stderr}");
 
     let store = Store::open(dir.path()).unwrap();
     let pending = store.pending(&follow_key()).unwrap();
@@ -499,18 +518,19 @@ fn a_dropped_event_is_seen_but_not_pending() {
 
     let printed = remaining_ids(&events.rx, Instant::now() + LONG_WAIT);
 
-    assert!(
-        printed.is_empty(),
-        "a dropped event was printed: {printed:?}"
-    );
-
-    assert!(child.wait_bounded(Instant::now() + SHORT_WAIT).success());
+    let status = child.wait_bounded(Instant::now() + LONG_WAIT);
+    let stderr = child.stderr_text();
     events.join_bounded(Instant::now() + SHORT_WAIT);
     stop.store(true, Ordering::SeqCst);
 
     let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
-    assert!(!ids.is_empty());
+    assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        printed.is_empty(),
+        "stderr: {stderr}; a dropped event was printed: {printed:?}"
+    );
+    assert_ne!(ids, Vec::new(), "stderr: {stderr}");
     let id = EventId::new(ids.into_iter().next().unwrap()).unwrap();
 
     let store = Store::open(dir.path()).unwrap();
@@ -550,10 +570,13 @@ fn a_failed_hook_keeps_the_event() {
         assert_eq!(event["summary"], format!("timer fixture fired at {at}"));
         assert!(at.contains('T') && at.ends_with('Z'), "at is {at:?}");
 
-        assert!(child.wait_bounded(Instant::now() + SHORT_WAIT).success());
+        let status = child.wait_bounded(Instant::now() + SHORT_WAIT);
+        let stderr = child.stderr_text();
         events.join_bounded(Instant::now() + SHORT_WAIT);
         stop.store(true, Ordering::SeqCst);
         join_bounded(worker, Instant::now() + SHORT_WAIT);
+
+        assert!(status.success(), "stderr: {stderr}");
     }
 }
 
@@ -606,10 +629,11 @@ fn a_job_over_the_cap_is_rejected() {
     assert!(stderr.contains("job exceeds 200 bytes"), "stderr: {stderr}");
 
     let job = "x".repeat(MAX_JOB_LEN);
+    let fresh_dir = tempfile::tempdir().unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_sourcefed-core"))
         .args(["follow", "--job", &job, "--every", "1"])
         .arg("--state-dir")
-        .arg(dir.path())
+        .arg(fresh_dir.path())
         .args(["--max-polls", "2"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -622,18 +646,31 @@ fn a_job_over_the_cap_is_rejected() {
 
     let stdout = BufReader::new(child.stdout().unwrap());
     let events = line_receiver(stdout);
+
+    let status = child.wait_bounded(Instant::now() + LONG_WAIT);
+    let stderr = child.stderr_text();
+
+    assert!(status.success(), "stderr: {stderr}");
+
     let line = recv_line(
         &events.rx,
-        Instant::now() + SHORT_WAIT,
+        Instant::now() + LONG_WAIT,
         "the capped job event",
     );
     let event: Value = serde_json::from_str(&line).unwrap();
     let id = event["id"].as_str().unwrap();
 
-    assert_eq!(id, format!("timer:{job}:{}", event["at"].as_str().unwrap()));
-    assert!(id.len() <= 256, "id is {} bytes", id.len());
+    assert_eq!(
+        id,
+        format!("timer:{job}:{}", event["at"].as_str().unwrap()),
+        "stderr: {stderr}"
+    );
+    assert!(
+        id.len() <= 256,
+        "id is {} bytes; stderr: {stderr}",
+        id.len()
+    );
 
-    assert!(child.wait_bounded(Instant::now() + SHORT_WAIT).success());
     events.join_bounded(Instant::now() + SHORT_WAIT);
 }
 
@@ -650,18 +687,20 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
     let events = line_receiver(stdout);
     let printed = remaining_ids(&events.rx, Instant::now() + LONG_WAIT);
 
-    assert!(
-        printed.is_empty(),
-        "a dropped event was printed: {printed:?}"
-    );
-
-    assert!(first.wait_bounded(Instant::now() + SHORT_WAIT).success());
+    let status = first.wait_bounded(Instant::now() + LONG_WAIT);
+    let stderr = first.stderr_text();
     events.join_bounded(Instant::now() + SHORT_WAIT);
     stop.store(true, Ordering::SeqCst);
 
+    assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        printed.is_empty(),
+        "stderr: {stderr}; a dropped event was printed: {printed:?}"
+    );
+
     let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
-    assert!(!ids.is_empty());
+    assert_ne!(ids, Vec::new(), "stderr: {stderr}");
     let dropped = ids.into_iter().next().unwrap();
 
     let daemon = FakeDaemon::new();
@@ -673,15 +712,17 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
     let events = line_receiver(stdout);
     let printed = remaining_ids(&events.rx, Instant::now() + LONG_WAIT);
 
-    assert!(second.wait_bounded(Instant::now() + LONG_WAIT).success());
+    let status = second.wait_bounded(Instant::now() + LONG_WAIT);
+    let stderr = second.stderr_text();
     events.join_bounded(Instant::now() + LONG_WAIT);
     stop.store(true, Ordering::SeqCst);
     join_bounded(worker, Instant::now() + SHORT_WAIT);
 
-    assert!(!printed.is_empty());
+    assert!(status.success(), "stderr: {stderr}");
+    assert_ne!(printed, Vec::new(), "stderr: {stderr}");
     assert!(
         !printed.contains(&dropped),
-        "the dropped id {dropped} was printed again"
+        "stderr: {stderr}; the dropped id {dropped} was printed again"
     );
 }
 

@@ -86,7 +86,9 @@ let engine = sourcefed_cli::engine_with_hook(
 options return an error and the build keeps `AllowAll`.
 
 **Structure.** `follow` takes both hook options or neither, and `parse_job` caps
-the job so a derived timer id stays within the 256-byte event-id bound.
+the job so a derived timer id stays within the 256-byte event-id bound. A job
+longer than the 128-byte monitor-id limit uses a bounded derived id as the
+store key; the event id still carries the full job.
 
 ```rust
 struct Follow {
