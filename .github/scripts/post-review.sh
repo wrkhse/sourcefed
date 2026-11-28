@@ -214,7 +214,9 @@ validate_findings() {
       | first) as $bad
     | if $bad then error($bad)
       else map(.side = side | if .line == null then . else .line |= floor end
-        | normalize_commit)
+        | normalize_commit
+        | if (.path | type) == "string" then .path |= gsub("\\p{Cc}"; " ") else . end
+        | if (.commit | type) == "string" then .commit |= gsub("\\p{Cc}"; " ") else . end)
       end
   '
 }
