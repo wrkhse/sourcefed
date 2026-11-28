@@ -5,6 +5,9 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::iter;
+#[cfg(test)]
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(unix)]
@@ -379,6 +382,35 @@ fn follow_key() -> PositionKey {
     }
 }
 
+/// Reports what may make the CLI reject `socket` as an untrusted path.
+#[cfg(test)]
+#[cfg(unix)]
+fn trust_diag(socket: &Path) -> String {
+    let describe = |path: &Path| {
+        std::fs::symlink_metadata(path).ok().map(|meta| {
+            format!(
+                "uid {} mode {:o} is_socket {} is_dir {}",
+                meta.uid(),
+                meta.mode(),
+                meta.file_type().is_socket(),
+                meta.file_type().is_dir(),
+            )
+        })
+    };
+
+    let parent = socket.parent();
+
+    format!(
+        "HOME: {:?}; absolute: {}; parent {:?}: {:?}; socket {:?}: {:?}",
+        std::env::var_os("HOME"),
+        socket.is_absolute(),
+        parent,
+        parent.and_then(describe),
+        socket,
+        describe(socket),
+    )
+}
+
 #[test]
 fn an_acknowledged_event_is_never_printed_again_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -535,7 +567,8 @@ fn a_dropped_event_is_seen_but_not_pending() {
         stderr
             .lines()
             .any(|line| line == "sourcefed-core: plugin-drop:p5-fixture"),
-        "stderr: {stderr}"
+        "stderr: {stderr}; {}",
+        trust_diag(&socket)
     );
 
     let store = Store::open(dir.path()).unwrap();
@@ -553,7 +586,7 @@ fn a_dropped_event_is_seen_but_not_pending() {
         std::env::var_os("HOME"),
         socket
     );
-    assert!(ids.first().is_some(), "stderr: {stderr}");
+    assert_ne!(ids, [] as [String; 0], "stderr: {stderr}");
     let id = EventId::new(ids.into_iter().next().unwrap()).unwrap();
 
     assert!(store.is_seen(&key, &id));
@@ -613,7 +646,8 @@ fn a_failed_hook_keeps_the_event() {
         if let Some(reason) = reason {
             assert!(
                 stderr.lines().any(|line| line == reason),
-                "stderr: {stderr}"
+                "stderr: {stderr}; {}",
+                trust_diag(&socket)
             );
         }
     }
@@ -739,7 +773,8 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
         stderr
             .lines()
             .any(|line| line == "sourcefed-core: plugin-drop:p5-fixture"),
-        "stderr: {stderr}"
+        "stderr: {stderr}; {}",
+        trust_diag(&socket)
     );
 
     let store = Store::open(dir.path()).unwrap();
@@ -759,7 +794,7 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
         std::env::var_os("HOME"),
         socket
     );
-    assert!(ids.first().is_some(), "stderr: {stderr}");
+    assert_ne!(ids, [] as [String; 0], "stderr: {stderr}");
     let dropped = ids.into_iter().next().unwrap();
 
     let daemon = FakeDaemon::new();
@@ -778,7 +813,7 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
     join_bounded(worker, Instant::now() + SHORT_WAIT);
 
     assert!(status.success(), "stderr: {stderr}");
-    assert!(printed.first().is_some(), "stderr: {stderr}");
+    assert_ne!(printed, [] as [String; 0], "stderr: {stderr}");
     assert!(
         !printed.contains(&dropped),
         "stderr: {stderr}; the dropped id {dropped} was printed again"
