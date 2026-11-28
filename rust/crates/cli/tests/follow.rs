@@ -884,3 +884,36 @@ fn a_max_polls_exit_prints_the_completion_marker() {
 
     assert_eq!(stderr.trim(), "sourcefed-core: follow-complete");
 }
+
+#[test]
+fn a_zero_poll_run_prints_no_completion_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_sourcefed-core"))
+            .args(["follow", "--job", "fixture", "--every", "1"])
+            .arg("--state-dir")
+            .arg(dir.path())
+            .args(["--max-polls", "0"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    drop(child.stdin());
+
+    assert!(child.wait_bounded(Instant::now() + LONG_WAIT).success());
+
+    let mut stderr = String::new();
+
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+
+    assert_eq!(stderr.trim(), "", "stderr: {stderr}");
+}

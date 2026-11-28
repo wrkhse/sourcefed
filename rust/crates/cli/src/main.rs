@@ -128,7 +128,11 @@ fn follow(args: Follow) -> Result<(), Box<dyn Error>> {
 
     #[cfg(not(unix))]
     let hook: Option<Arc<dyn EventBefore>> = {
-        if args.event_before_socket.is_some() || args.event_before_plugin.is_some() {
+        if args.event_before_socket.is_some() {
+            return Err("eventBefore hooks need a Unix socket".into());
+        }
+
+        if args.event_before_plugin.is_some() {
             return Err("eventBefore hooks need a Unix socket".into());
         }
 
