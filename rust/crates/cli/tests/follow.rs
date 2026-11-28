@@ -520,21 +520,29 @@ fn a_dropped_event_is_seen_but_not_pending() {
 
     let status = child.wait_bounded(Instant::now() + LONG_WAIT);
     let stderr = child.stderr_text();
+
     events.join_bounded(Instant::now() + SHORT_WAIT);
     stop.store(true, Ordering::SeqCst);
 
     let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
     assert!(status.success(), "stderr: {stderr}");
-    assert!(
-        printed.is_empty(),
-        "stderr: {stderr}; a dropped event was printed: {printed:?}"
-    );
-    assert!(ids.first().is_some(), "stderr: {stderr}");
-    let id = EventId::new(ids.into_iter().next().unwrap()).unwrap();
 
     let store = Store::open(dir.path()).unwrap();
     let key = follow_key();
+    let pending_ids: Vec<String> = store
+        .pending(&follow_key())
+        .unwrap_or_default()
+        .iter()
+        .map(|e| e.id().as_str().to_owned())
+        .collect();
+
+    assert!(
+        printed.is_empty(),
+        "stderr: {stderr}; daemon saw {ids:?}; pending {pending_ids:?}; printed {printed:?}"
+    );
+    assert!(ids.first().is_some(), "stderr: {stderr}");
+    let id = EventId::new(ids.into_iter().next().unwrap()).unwrap();
 
     assert!(store.is_seen(&key, &id));
     assert_eq!(store.pending(&key).map_or(0, VecDeque::len), 0);
@@ -689,17 +697,28 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
 
     let status = first.wait_bounded(Instant::now() + LONG_WAIT);
     let stderr = first.stderr_text();
+
     events.join_bounded(Instant::now() + SHORT_WAIT);
     stop.store(true, Ordering::SeqCst);
 
-    assert!(status.success(), "stderr: {stderr}");
-    assert!(
-        printed.is_empty(),
-        "stderr: {stderr}; a dropped event was printed: {printed:?}"
-    );
-
     let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
+    assert!(status.success(), "stderr: {stderr}");
+
+    let store = Store::open(dir.path()).unwrap();
+    let pending_ids: Vec<String> = store
+        .pending(&follow_key())
+        .unwrap_or_default()
+        .iter()
+        .map(|e| e.id().as_str().to_owned())
+        .collect();
+
+    drop(store);
+
+    assert!(
+        printed.is_empty(),
+        "stderr: {stderr}; daemon saw {ids:?}; pending {pending_ids:?}; printed {printed:?}"
+    );
     assert!(ids.first().is_some(), "stderr: {stderr}");
     let dropped = ids.into_iter().next().unwrap();
 
