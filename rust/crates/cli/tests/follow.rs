@@ -589,7 +589,9 @@ fn a_dropped_event_is_seen_but_not_pending() {
         std::env::var_os("HOME"),
         socket
     );
-    assert_ne!(ids, [] as [String; 0], "stderr: {stderr}");
+    let empty_ids: [String; 0] = [];
+
+    assert_ne!(ids, empty_ids, "stderr: {stderr}");
     let id = EventId::new(ids.into_iter().next().unwrap()).unwrap();
 
     assert!(store.is_seen(&key, &id));
@@ -797,7 +799,9 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
         std::env::var_os("HOME"),
         socket
     );
-    assert_ne!(ids, [] as [String; 0], "stderr: {stderr}");
+    let empty_ids: [String; 0] = [];
+
+    assert_ne!(ids, empty_ids, "stderr: {stderr}");
     let dropped = ids.into_iter().next().unwrap();
 
     let daemon = FakeDaemon::new();
@@ -816,7 +820,9 @@ fn a_dropped_id_is_not_re_emitted_after_a_restart() {
     join_bounded(worker, Instant::now() + SHORT_WAIT);
 
     assert!(status.success(), "stderr: {stderr}");
-    assert_ne!(printed, [] as [String; 0], "stderr: {stderr}");
+    let empty_printed: [String; 0] = [];
+
+    assert_ne!(printed, empty_printed, "stderr: {stderr}");
     assert!(
         !printed.contains(&dropped),
         "stderr: {stderr}; the dropped id {dropped} was printed again"

@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::error::Error;
 use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -66,6 +68,7 @@ struct Follow {
 #[cfg(unix)]
 struct ReportingHook {
     inner: FramedEventBefore,
+    socket: PathBuf,
 }
 
 #[cfg(unix)]
@@ -75,6 +78,29 @@ impl EventBefore for ReportingHook {
         event: &Event,
         budget: Duration,
     ) -> Result<BeforeVerdict, String> {
+        let home = std::env::var_os("HOME");
+        let describe = |path: &std::path::Path| {
+            std::fs::symlink_metadata(path)
+                .map(|meta| {
+                    (
+                        meta.uid(),
+                        meta.mode(),
+                        meta.file_type().is_socket(),
+                        meta.file_type().is_dir(),
+                    )
+                })
+                .ok()
+        };
+        let parent = self.socket.parent();
+        eprintln!(
+            "sourcefed-core: event-before-diag home={home:?} \
+             socket={:?} meta={:?} parent={:?} parent_meta={:?}",
+            self.socket,
+            describe(self.socket.as_path()),
+            parent,
+            parent.map(describe),
+        );
+
         match self.inner.verdict(event, budget) {
             Ok(BeforeVerdict::Drop { reason }) => {
                 eprintln!("sourcefed-core: {reason}");
@@ -110,9 +136,14 @@ fn follow(args: Follow) -> Result<(), Box<dyn Error>> {
         args.event_before_socket,
         args.event_before_plugin,
     ) {
-        (Some(socket), Some(plugin)) => Some(Arc::new(ReportingHook {
-            inner: FramedEventBefore::new(socket, plugin),
-        })),
+        (Some(socket), Some(plugin)) => {
+            let hook_socket = socket.clone();
+
+            Some(Arc::new(ReportingHook {
+                inner: FramedEventBefore::new(socket, plugin),
+                socket: hook_socket,
+            }))
+        }
         (None, None) => None,
         _ => {
             return Err(
