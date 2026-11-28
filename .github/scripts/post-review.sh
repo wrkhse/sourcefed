@@ -228,6 +228,8 @@ marker_comment() {
   local verdict="$1" summary="$2" findings="$3"
 
   jq -n --arg marker "$review_marker" --arg verdict "$verdict" \
+    --arg head "${HEAD_SHA:-}" --arg base "${BASE_SHA:-}" \
+    --arg bodyhash "${BODY_HASH:-}" \
     --arg model "${MODEL:-}" --argjson limit "$marker_comment_limit" \
     --rawfile summary "$summary" --slurpfile findings "$findings" '
     def bullet:
@@ -243,8 +245,16 @@ marker_comment() {
     ($limit - 100) as $budget
     | "\n\n(Summary truncated.)" as $cut
     | ($summary | rtrimstr("\n")) as $text
+    | ($verdict
+        | if startswith("**Verdict: ") then .[11:] else . end
+        | if endswith("**") then .[:-2] else . end) as $bare_verdict
     | ([$marker, $verdict]
         + (if $model == "" then [] else ["Reviewer: \($model)"] end)
+        + (if $head == "" or $base == "" or $bodyhash == "" then []
+           else (if $model == "" then [""] else [] end)
+             + ["<!-- opencode-review-meta "
+                 + ({"head":$head,"base":$base,"verdict":$bare_verdict,
+                     "body":$bodyhash}|tojson) + " -->"] end)
         | join("\n")) as $top
     | ($top + (if $text == "" then "" else "\n" + $text end)) as $head
     | ($findings[0] | map(select(.severity == "MUST"))
