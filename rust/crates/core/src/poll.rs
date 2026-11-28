@@ -1085,6 +1085,53 @@ mod tests {
         assert_eq!(f.engine.pending(), Some(VecDeque::from([fresh])));
     }
 
+    struct CountingDropHook {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl EventBefore for CountingDropHook {
+        fn verdict(
+            &self,
+            _event: &Event,
+            _budget: Duration,
+        ) -> Result<BeforeVerdict, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+
+            Ok(BeforeVerdict::Drop {
+                reason: "bot author".into(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_replayed_dropped_id_makes_no_second_hook_call() {
+        let dropped = event("dropped", None);
+        let first =
+            PollOutcome::new(vec![dropped.clone()], cursor(), Next::Due(at(5)))
+                .unwrap();
+        let replay = PollOutcome::new(
+            vec![dropped.clone()],
+            Position::new("next".into()).unwrap(),
+            Next::Done,
+        )
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut f = Fixture::with_hook(
+            5,
+            vec![Ok(first), Ok(replay)],
+            Arc::new(CountingDropHook {
+                calls: calls.clone(),
+            }),
+            EVENT_BEFORE_TIMEOUT,
+        );
+
+        assert_eq!(f.engine.run(4).unwrap(), EngineState::Ended);
+        assert_eq!(f.requests().len(), 2);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(f.engine.pending(), None);
+        assert!(f.engine.store.is_seen(&key(), dropped.id()));
+    }
+
     #[test]
     fn ack_removes_only_matching_events_from_the_engines_key() {
         let first = event("first", None);
