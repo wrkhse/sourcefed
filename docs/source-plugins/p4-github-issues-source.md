@@ -1,9 +1,11 @@
 # P4: github-issues Luau source
 
 **Status: Planned.** A github-issues Luau table in a barn stall emits
-`item.matched` issue events and `issue.comment` comment events carrying
-`author`, `body` and `kind`. sourcefed#151's framed `eventBefore` client carries
-each event to tack's daemon, which calls the chauffeur triage stall.
+`item.matched` issue events and `issue.comment` comment events with their
+decided fields (`author`, `subject`, `summary`, `at`, and `body` on comments),
+and `error:limit` when the match cap binds. sourcefed#151's framed
+`eventBefore` client carries each event to tack's daemon, which calls the
+chauffeur triage stall.
 [chauffeur#92][chauffeur92]'s `triage` rule denies empty bodies and known bots,
 asks on missing or unlisted `[bot]` authors, and allows a person's comment. No
 P4 code lands until the tack Source SDK slice defines the source-stall
@@ -29,10 +31,12 @@ Source SDK slice.
 
 Watch a GitHub issue collection and receive its issue events with `author`
 filled. A new comment on a watched issue arrives as an `issue.comment` event
-with its `author`, `body` and `kind`. Before the event is stored, tack's
-daemon calls the chauffeur stall: an empty or whitespace-only body and a known
-bot comment are dropped, a missing or unlisted `[bot]` author is annotated for
-review, and a person's comment is annotated and delivered to an agent session.
+with its `author`, `body` and `kind`. When more than 1,000 issues match, the
+source emits `error:limit` and matching pauses until fewer match. Before the
+event is stored, tack's daemon calls the chauffeur stall: an empty or
+whitespace-only body and a known bot comment are dropped, a missing or
+unlisted `[bot]` author is annotated for review, and a person's comment is
+annotated and delivered to an agent session.
 
 ## The path of a comment
 
@@ -40,6 +44,8 @@ review, and a person's comment is annotated and delivered to an agent session.
 flowchart LR
     GitHub["GitHub issues API"] --> Source["github-issues Luau table<br/>barn stall"]
     Source -->|"ctx.emit: author, body, kind"| Core["sourcefed core<br/>PollEngine + FramedEventBefore"]
+    Source -->|"error:limit at 1,000+ matches"| Limit["error:limit<br/>pause signal"]
+    Limit --> Core
     Core -->|"Request::Hook eventBefore"| Daemon["tack daemon"]
     Daemon -->|"framed stall call"| Stall["barn stall<br/>chauffeur triage plugin"]
     Stall -->|"deny / allow / ask"| Daemon
@@ -158,7 +164,8 @@ are dropped with their ids seen; a person's comment is annotated with
 `chauffeurOutcome = allow` and delivered through the TS bridge to an agent
 session; a missing or unlisted `[bot]` author is annotated for review. A
 broken hook keeps the event with a named reason. The CLI harness judges the
-same fixture and the verdicts agree.
+same fixture and the verdicts agree. A poll over 1,000 matching issues emits
+`error:limit` and the pause signal reaches the agent instead of matching events.
 
 P4 has no executable proof until the tack Source SDK slice lands. Its proofs
 then run in CI; no test, mutant or process-handling run happens on the host,
