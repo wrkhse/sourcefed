@@ -38,7 +38,7 @@ review, and a person's comment is annotated and delivered to an agent session.
 
 ```mermaid
 flowchart LR
-    GitHub["GitHub issues API + issue_comment webhook"] --> Source["github-issues Luau table<br/>barn stall"]
+    GitHub["GitHub issues API"] --> Source["github-issues Luau table<br/>barn stall"]
     Source -->|"ctx.emit: author, body, kind"| Core["sourcefed core<br/>PollEngine + FramedEventBefore"]
     Core -->|"Request::Hook eventBefore"| Daemon["tack daemon"]
     Daemon -->|"framed stall call"| Stall["barn stall<br/>chauffeur triage plugin"]
@@ -55,7 +55,9 @@ flowchart LR
 The github-issues source is a plain Luau table in a barn stall. It declares a
 poll trigger and an `http` need the host grants, emits `item.matched` issue
 events carrying `author`, and emits `issue.comment` events carrying `author`,
-`body` and `kind`. The ids and kinds match the published TypeScript provider in
+`body` and `kind`. The poll reads comments through the same granted `http`
+need; no webhook listener is part of this slice. The ids and kinds match the
+published TypeScript provider in
 `providers/github/src/issues/events.ts`, so the cutover delivers nothing twice:
 `item.matched:<repo>#<number>:<at>` and
 `issue.comment:<repo>#<number>:<commentId>`. The emit shape and cursor bound
@@ -74,13 +76,17 @@ ctx.emit({
     kind = "issue.comment",
     author = comment.user.login,
     body = comment.body,
+    summary = "New comment by " .. comment.user.login
+        .. " on GitHub issue " .. repo .. "#" .. tostring(number),
     subject = { repo = repo, number = number, commentId = commentId },
     at = comment.created_at,
 })
 ```
 
 **Verified by** golden transcript tests over recorded GitHub issue and comment
-payloads, including the cursor bound, run in CI. sourcefed CI has no Luau runner; the tack Source SDK slice decides the runner.
+payloads, including the cursor bound, planned in CI once the tack Source SDK
+slice decides the Luau runner. sourcefed CI has no Luau runner; the Source SDK
+contract is undecided.
 
 ### 2. Dependencies and the real path
 
@@ -144,17 +150,19 @@ host contract. Executable proof waits on the tack Source SDK slice.
 
 ## End to end
 
-The comment proof runs in [chauffeur#92][chauffeur92]'s CI, the consumer of the
-flow: barn and tack are pinned by rev, sourcefed supplies the Luau table and
-the framed client, and chauffeur supplies the stall and its triage rule. A
-real comment with an empty body and a Dependabot comment are dropped with their
-ids seen; a person's comment is annotated with `chauffeurOutcome = allow` and
-delivered through the TS bridge to an agent session; a missing or unlisted
-`[bot]` author is annotated for review. A broken hook keeps the event with a
-named reason. The CLI harness judges the same fixture and the verdicts agree.
+The comment proof belongs to chauffeur#92's CI, the consumer of the flow: barn
+and tack are pinned by rev, sourcefed supplies the Luau table and the framed
+client, and chauffeur supplies the stall and its triage rule. Once the tack
+Source SDK lands, a real comment with an empty body and a Dependabot comment
+are dropped with their ids seen; a person's comment is annotated with
+`chauffeurOutcome = allow` and delivered through the TS bridge to an agent
+session; a missing or unlisted `[bot]` author is annotated for review. A
+broken hook keeps the event with a named reason. The CLI harness judges the
+same fixture and the verdicts agree.
 
-Every proof runs in CI. No test, mutant or process-handling run happens on the
-host, and no new dependency is added without the owner's approval.
+P4 has no executable proof until the tack Source SDK slice lands. Its proofs
+then run in CI; no test, mutant or process-handling run happens on the host,
+and no new dependency is added without the owner's approval.
 
 [p3]: p3-framed-client.md
 [barn72]: https://github.com/wrkhse/barn/issues/72
