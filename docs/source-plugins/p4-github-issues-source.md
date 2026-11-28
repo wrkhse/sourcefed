@@ -1,12 +1,13 @@
 # P4: github-issues Luau source
 
-**Status: Planned.** A github-issues Luau table in a barn stall emits issue and
-comment events carrying `author`, `body` and `kind`. sourcefed#151's framed
-`eventBefore` client carries each event to tack's daemon, which calls the
-chauffeur triage stall. [chauffeur#92][chauffeur92]'s `triage` rule denies
-empty bodies and known bots, asks on missing or unlisted `[bot]` authors, and
-allows a person's comment. No code lands until the plan is approved. The
-[RFC][rfc] tracks the work.
+**Status: Planned.** A github-issues Luau table in a barn stall emits
+`item.matched` issue events and `issue.comment` comment events carrying
+`author`, `body` and `kind`. sourcefed#151's framed `eventBefore` client carries
+each event to tack's daemon, which calls the chauffeur triage stall.
+[chauffeur#92][chauffeur92]'s `triage` rule denies empty bodies and known bots,
+asks on missing or unlisted `[bot]` authors, and allows a person's comment. No
+P4 code lands until the tack Source SDK slice defines the source-stall
+contract. The [RFC][rfc] tracks the work.
 
 The prerequisites are on main: sourcefed#151 added `FramedEventBefore` and the
 git-pinned `tack_protocol` client; tack#23 PR1-PR4 put the hook registry and
@@ -15,6 +16,14 @@ daemon dispatch on tack main; [barn#72][barn72], [barn#74][barn74] and
 stall-originated control frames at barn rev
 `95065f654e109de8153cf97643047be438f485b0`. The local
 `sources/github-issues` draft is untested and unpublished.
+
+## Depends on
+
+tack's Source SDK does not yet define the source-stall contract: the poll
+trigger, `ctx.emit`, `ctx.state`, `ctx.input` and the `http` need. sourcefed's
+CI has no Luau runner. This is [RFC #56][rfc]'s "Source SDK" roadmap line. P4
+cannot run without it, so status stays Planned and code waits on the tack
+Source SDK slice.
 
 ## You can
 
@@ -44,12 +53,16 @@ flowchart LR
 ### 1. Luau source table
 
 The github-issues source is a plain Luau table in a barn stall. It declares a
-poll trigger and an `http` need the host grants, emits issue events carrying
-`author`, and emits `issue.comment` events carrying `author`, `body` and
-`kind`. The emit shape and cursor bound are decided in this page's
-[Decided](#decided) table. The host-shape comments in the draft record
-assumptions about `ctx.emit`, `ctx.state`, `ctx.input.repo` and the granted
-`http` argument; the runner is barn's Luau sandbox at the pinned rev.
+poll trigger and an `http` need the host grants, emits `item.matched` issue
+events carrying `author`, and emits `issue.comment` events carrying `author`,
+`body` and `kind`. The ids and kinds match the published TypeScript provider in
+`providers/github/src/issues/events.ts`, so the cutover delivers nothing twice:
+`item.matched:<repo>#<number>:<at>` and
+`issue.comment:<repo>#<number>:<commentId>`. The emit shape and cursor bound
+are decided in this page's [Decided](#decided) table. The host-shape comments
+in the draft record assumptions about `ctx.emit`, `ctx.state`, `ctx.input` and
+the granted `http` argument; the runner is barn's Luau sandbox at the rev
+pinned above.
 
 Files: `sources/github-issues/plugin.luau`, its recorded fixtures, and golden
 transcript tests under `sources/github-issues/fixtures/`.
@@ -67,8 +80,7 @@ ctx.emit({
 ```
 
 **Verified by** golden transcript tests over recorded GitHub issue and comment
-payloads, including the cursor bound, run in CI. sourcefed CI runs no Luau on
-this tree; the runner location is decided before code lands.
+payloads, including the cursor bound, run in CI. sourcefed CI has no Luau runner; the tack Source SDK slice decides the runner.
 
 ### 2. Dependencies and the real path
 
@@ -93,12 +105,12 @@ the hook input. The stall's plugin builds one judgment request with
 [chauffeur#92][chauffeur92] `triage` rule reads `body` and `author` in this
 order:
 
-| Body and author                                                                | Outcome  | Event after the verdict                          |
-| ------------------------------------------------------------------------------ | -------- | ------------------------------------------------ |
-| Empty or whitespace-only body                                                  | `deny`   | Dropped; id seen, nothing delivered              |
-| `github-actions[bot]` or `dependabot[bot]`, ignoring ASCII case                | `deny`   | Dropped; id seen                                 |
-| Missing author, or a lowercase name ending in `[bot]`                          | `ask`    | Kept with `chauffeurOutcome = ask` for review    |
-| Any other author with a non-empty body                                         | `allow`  | Kept with `chauffeurOutcome = allow`             |
+| Body and author                                                    | Outcome | Event after the verdict                       |
+| ------------------------------------------------------------------ | ------- | --------------------------------------------- |
+| Empty or whitespace-only body                                      | `deny`  | Dropped; id seen, nothing delivered           |
+| `github-actions[bot]` or `dependabot[bot]`, ignoring ASCII case    | `deny`  | Dropped; id seen                              |
+| A name ending in `[bot]`, ignoring ASCII case, or a missing author | `ask`   | Kept with `chauffeurOutcome = ask` for review |
+| Any other author with a non-empty body                             | `allow` | Kept with `chauffeurOutcome = allow`          |
 
 The plugin maps `deny` to `ctx.drop()` (wire `drop`), and `allow` or `ask`
 to a bounded annotation. A timeout, a busy hook, a decode error or a stalled
@@ -114,19 +126,19 @@ drops on real comments once this source lands.
 
 ## Decided
 
-| Choice            | Decision                                                                                                                                                                                        | By         | When       |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ---------- |
-| Port order        | [#56][rfc] places this port at P4, after P3.                                                                                                                                                    | owner      | 2026-11-28 |
-| Emit shape        | `id = "github-issues:<repo>#<number>:<updated_at>"`, `kind = "issueLabeled"`, `subject = { repo, number }`, `author = issue.user.login`, `summary = issue.title`, `at = issue.updated_at` | supervisor | 2026-11-28 |
-| Cursor bound      | Bound `ctx.state.cursor` at sourcefed's `MAX_POSITION_LEN`, through the `MAX_POSITION_LEN` constant in `sources/github-issues/plugin.luau`.                                                   | supervisor | 2026-11-28 |
-| Barn path         | The table runs in a barn stall at rev `95065f654e109de8153cf97643047be438f485b0`; sourcefed never launches barn and passes no names to the loader.                                            | owner      | 2026-11-28 |
-| Triage verdicts   | chauffeur#92's `triage`: deny an empty body and a known bot, ask a missing or unlisted `[bot]` author, allow a person with a body. Deny drops; allow and ask annotate and keep.               | supervisor | 2026-11-28 |
-| Event hook errors | Timeout, busy, decode error or stalled call keeps the event with a named reason; deny-on-failure belongs to tool hooks.                                                                         | supervisor | 2026-11-28 |
+| Choice            | Decision                                                                                                                                                                                                                                                                                    | By         | When       |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ---------- |
+| Port order        | [#56][rfc] places this port at P4, after P3.                                                                                                                                                                                                                                                | owner      | 2026-11-28 |
+| Emit shape        | Real kinds and ids from `providers/github/src/issues/events.ts`: `item.matched:<repo>#<number>:<at>` for issues and `issue.comment:<repo>#<number>:<commentId>` for comments, so cutover delivers nothing twice; events carry `author`, `subject`, `summary`, `at`, and `body` on comments. | supervisor | 2026-11-28 |
+| Cursor bound      | Bound `ctx.state.cursor` at sourcefed's `MAX_POSITION_LEN`, through the `MAX_POSITION_LEN` constant in `sources/github-issues/plugin.luau`.                                                                                                                                                 | supervisor | 2026-11-28 |
+| Barn path         | The table runs in a barn stall at rev `95065f654e109de8153cf97643047be438f485b0`; sourcefed never launches barn and passes no names to the loader.                                                                                                                                          | owner      | 2026-11-28 |
+| Triage verdicts   | chauffeur#92's `triage`: deny an empty body and a known bot, ask a missing or unlisted `[bot]` author, allow a person with a body. Deny drops; allow and ask annotate and keep.                                                                                                             | supervisor | 2026-11-28 |
+| Event hook errors | Timeout, busy, decode error or stalled call keeps the event with a named reason; deny-on-failure belongs to tool hooks.                                                                                                                                                                     | supervisor | 2026-11-28 |
 
 This is an untested local draft. barn#74 landed hook-table decoding, not a
 source fixture harness, and sourcefed CI runs no Luau. The host-shape comments
 in `sources/github-issues/plugin.luau` are recorded assumptions, not a merged
-host contract. Executable proof waits on the decided runner location.
+host contract. Executable proof waits on the tack Source SDK slice.
 
 ## End to end
 
