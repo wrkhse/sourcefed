@@ -177,10 +177,15 @@ Bounds, all named in one place:
   child. An over-cap id is refused at intake as `core-ack-id-too-long` with
   no delivery, and `ack <id>\n` is at most 261 bytes, within Rust's
   512-byte stdin cap.
-- **Child deadline:** `CORE_FOLLOW_IDLE_MS = every * 1000 + CORE_FOLLOW_MARGIN_MS`,
-  with `CORE_FOLLOW_MARGIN_MS = 30_000`; derived from the period because
-  `--every` runs to 3600 s. A child silent for the idle limit is killed and
-  restarted. The limit is checked at `every=60` (90 s).
+- **Child deadline:** `CORE_FOLLOW_IDLE_MS = 2 * every * 1000 + CORE_FOLLOW_MARGIN_MS`,
+  with `CORE_FOLLOW_MARGIN_MS = 30_000`; two periods cover the fixture's
+  alternate drop, and the margin covers scheduling jitter. The limit derives
+  from the period because `--every` runs to 3600 s. A child silent for the
+  idle limit is killed and restarted. The limit is checked at `every=60` (150 s).
+- **Queue:** the existing target queue is already bounded by
+  `TARGET_QUEUE_LIMIT` (1000 unacknowledged events per target); past it the
+  oldest are dropped and one `overflow` event records the loss. A stalled
+  `session.synthetic` cannot grow it without limit.
 - **Process-group reap:** the child is spawned with its own process group;
   shutdown sends `SIGTERM` to `-pid`, then `SIGKILL` after a 2 s grace,
   and waits for `exit` before the source closes. No child is left unref'd.
@@ -210,7 +215,7 @@ child and a fake `session.synthetic`:
 - `an_over_long_line_and_an_oversized_id_are_rejected_by_name` asserts
   `core-line-too-long` above 64 KiB, `core-ack-id-too-long` above 256
   bytes with no delivery, and that a valid line after both is read.
-- `a_silent_child_is_reaped_and_restarted` asserts the 90 s idle limit at
+- `a_silent_child_is_reaped_and_restarted` asserts the 150 s idle limit at
   `every=60`, that the kill reaches the whole process group, that `exit`
   is awaited, and that the backoff and five-restart limit hold, with the reason
   in `MonitorView.detail`.
