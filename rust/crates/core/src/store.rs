@@ -990,6 +990,36 @@ mod tests {
     }
 
     #[test]
+    fn state_store_commit_counts_every_fresh_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let batch = events(0..3);
+
+        let count =
+            StateStore::commit(&mut store, key(1), cursor(), &batch).unwrap();
+
+        assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn state_store_commit_counts_only_ids_not_already_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let batch = events(0..3);
+
+        assert_eq!(
+            StateStore::commit(&mut store, key(1), cursor(), &batch[..2]).unwrap(),
+            2
+        );
+        let mixed = [batch[0].clone(), batch[2].clone()];
+
+        assert_eq!(
+            StateStore::commit(&mut store, key(1), cursor(), &mixed).unwrap(),
+            1
+        );
+    }
+
+    #[test]
     fn the_state_store_trait_delegates_is_seen_to_the_store() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
