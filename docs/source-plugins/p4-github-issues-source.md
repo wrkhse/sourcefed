@@ -4,8 +4,8 @@
 `item.matched` issue events and `issue.comment` comment events with their
 decided fields (`author`, `subject`, `summary`, `at`, and `body` on comments),
 and `error:limit` when the match cap binds. sourcefed#151's framed
-`eventBefore` client carries events to tack's daemon; only `issue.comment`
-events reach the chauffeur triage stall. [chauffeur#92][chauffeur92]'s
+`eventBefore` client carries every event to tack's daemon and the chauffeur
+stall; the plugin triages `issue.comment` events only. [chauffeur#92][chauffeur92]'s
 `triage` rule denies empty comment bodies and known bots, asks on missing or
 unlisted `[bot]` authors, and allows a person's comment. No P4 code lands
 until the tack Source SDK slice defines the source-stall contract. The
@@ -47,7 +47,7 @@ flowchart LR
     Source -->|"error:limit when more than 1,000 match"| Limit["error:limit<br/>pause signal"]
     Limit --> Core
     Core -->|"Request::Hook eventBefore"| Daemon["tack daemon"]
-    Daemon -->|"framed stall call"| Stall["barn stall<br/>chauffeur triage plugin<br/>comments only"]
+    Daemon -->|"framed stall call"| Stall["barn stall<br/>chauffeur plugin<br/>triages comments only"]
     Stall -->|"deny / allow / ask"| Daemon
     Daemon -->|"Reply::Hook"| Core
     Core -->|"drop: id seen; keep: annotated JSON line"| Bridge["sourcefed TS bridge"]
@@ -117,16 +117,16 @@ the hook input. The stall's plugin builds one judgment request with
 [chauffeur#92][chauffeur92] `triage` rule reads `body` and `author` in this
 order:
 
-The stall triages `issue.comment` events only: `item.matched` and
-`error:limit` events return `allow` and are kept, so an issue event with no
-body is never denied.
-
 | Body and author                                                    | Outcome | Event after the verdict                       |
 | ------------------------------------------------------------------ | ------- | --------------------------------------------- |
 | Empty or whitespace-only body                                      | `deny`  | Dropped; id seen, nothing delivered           |
 | `github-actions[bot]` or `dependabot[bot]`, ignoring ASCII case    | `deny`  | Dropped; id seen                              |
 | A name ending in `[bot]`, ignoring ASCII case, or a missing author | `ask`   | Kept with `chauffeurOutcome = ask` for review |
 | Any other author with a non-empty body                             | `allow` | Kept with `chauffeurOutcome = allow`          |
+
+The stall triages `issue.comment` events only: `item.matched` and
+`error:limit` events return `allow` and are kept, so an issue event with no
+body is never denied.
 
 The plugin maps `deny` to `ctx.drop()` (wire `drop`), and `allow` or `ask`
 to a bounded annotation. A timeout, a busy hook, a decode error or a stalled
