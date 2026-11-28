@@ -138,7 +138,7 @@ try {
   });
   const subB = await b.client.subscribe(target, async (events) => {
     replayed.push(...events);
-    if (replayed.some((entry) => entry.id === id)) replay();
+    if (replayed.some((entry) => entry.event.id === id)) replay();
   });
   stops.push(() => subB.close());
 
@@ -147,14 +147,14 @@ try {
     "unacked " + id + " was not replayed",
   );
   assertEqual(
-    replayed.find((entry) => entry.id === id).event.kind,
+    replayed.find((entry) => entry.event.id === id).event.kind,
     "timer.fired",
     "the replay is the same firing",
   );
   assert(
     await waitUntil(async () => {
       const listed = await b.client.request("monitor.events", { target });
-      return !listed.events.some((entry) => entry.id === id);
+      return !listed.events.some((entry) => entry.event.id === id);
     }, ACK_WAIT_MS),
     "ack did not drain " + id + " from the queue",
   );
@@ -162,7 +162,8 @@ try {
     await waitUntil(async () => {
       const listed = await b.client.request("monitor.events", { target });
       return listed.events.some(
-        (entry) => entry.id !== id && entry.id.startsWith("timer:demo:"),
+        (entry) =>
+          entry.event.id !== id && entry.event.id.startsWith("timer:demo:"),
       );
     }, EVENT_LIMIT_MS),
     "no fresh timer:demo event after " + id + " was acked",
@@ -183,14 +184,15 @@ try {
     await waitUntil(
       () =>
         afterAck.some(
-          (entry) => entry.id !== id && entry.id.startsWith("timer:demo:"),
+          (entry) =>
+            entry.event.id !== id && entry.event.id.startsWith("timer:demo:"),
         ),
       EVENT_LIMIT_MS,
     ),
     "no fresh timer:demo event after the ack (the child is not firing)",
   );
   assertEqual(
-    afterAck.some((entry) => entry.id === id),
+    afterAck.some((entry) => entry.event.id === id),
     false,
     "acked " + id + " was delivered again after a restart",
   );
