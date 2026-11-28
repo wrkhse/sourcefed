@@ -348,7 +348,7 @@ const fn connect_retry(result: Result<(), Errno>) -> ConnectRetry {
 // A peer is trusted only when its socket path and its owner both check out.
 fn connect_within(path: &Path, deadline: Instant) -> Result<UnixStream, String> {
     validate_socket(path)?;
-    let _ = remaining(deadline)?;
+    let _ = io_budget(deadline)?;
 
     let address = SocketAddrUnix::new(path)
         .map_err(|_| HOOK_SOCKET_UNTRUSTED_REASON.to_owned())?;
@@ -364,7 +364,7 @@ fn connect_within(path: &Path, deadline: Instant) -> Result<UnixStream, String> 
     // connect is in progress, so retry both until the single deadline. Only
     // EINPROGRESS starts a real connect, which the poll path completes.
     loop {
-        let left = remaining(deadline)
+        let left = io_budget(deadline)
             .map_err(|_| HOOK_CONNECT_TIMEOUT_REASON.to_owned())?;
 
         match connect_retry(connect(&fd, &address)) {
