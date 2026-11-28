@@ -538,7 +538,7 @@ fn a_kept_event_is_printed_with_its_annotations() {
     let ids = join_bounded(worker, Instant::now() + SHORT_WAIT);
 
     assert!(status.success(), "stderr: {stderr}");
-    assert_eq!(ids, [id.clone()], "stderr: {stderr}");
+    assert_eq!(ids, [id.as_str()], "stderr: {stderr}");
 
     let store = Store::open(dir.path()).unwrap();
     let pending = store.pending(&follow_key()).unwrap();
