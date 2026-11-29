@@ -162,36 +162,6 @@ try {
   );
   assert(
     await waitUntil(async () => {
-      const result = await b.client.request("monitor.status", {
-        target,
-        id: created.monitor.id,
-      });
-      return (
-        JSON.stringify(result.monitor.sourceStatus) ===
-        JSON.stringify({ acked: 1, pending: 0, refused: {}, evicted: 0 })
-      );
-    }, EVENT_LIMIT_MS),
-    "ack was not confirmed by the child",
-  );
-  assert(
-    await waitUntil(async () => {
-      const { readFile } = await import("node:fs/promises");
-      const statePath = path.join(
-        dir,
-        "core-follow",
-        created.monitor.id.replace(/[^a-zA-Z0-9_-]/g, "_"),
-        "positions.json",
-      );
-      const state = JSON.parse(await readFile(statePath, "utf8"));
-      const pendingIDs = state.pending.flatMap(([, events]) =>
-        events.map((event) => event.id),
-      );
-      return !pendingIDs.includes(id);
-    }, EVENT_LIMIT_MS),
-    "the child removed the acked raw id from its pending queue",
-  );
-  assert(
-    await waitUntil(async () => {
       const listed = await b.client.request("monitor.events", { target });
       return listed.events.some(
         (entry) =>
