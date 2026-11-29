@@ -16,6 +16,7 @@
   ],
   "dependencies": {
     "@sourcefed/core": "*",
+    "@sourcefed/provider-core-follow": "*",
     "@sourcefed/provider-github": "*",
     "@sourcefed/provider-jira": "*",
     "@sourcefed/provider-schedule": "*",

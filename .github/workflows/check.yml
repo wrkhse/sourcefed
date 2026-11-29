@@ -7,6 +7,7 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -14,6 +15,20 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Read the pinned toolchain
+        id: toolchain
+        shell: bash
+        working-directory: rust
+        run: |
+          channel=$(sed -n 's/^channel = \(.*\)/\1/p' rust-toolchain.toml)
+          channel=${channel//\"/}
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: rustfmt, clippy
+      - name: Build sourcefed-core
+        run: cargo build --release --locked --manifest-path rust/Cargo.toml --bin sourcefed-core
       # The daemon the contract test runs against, from the same prerelease as the client tarball.
       # A contract test that skips because the fetch broke would prove nothing, so the test itself
       # fails when CHAUFFEUR_REQUIRED is set and CHAUFFEUR_BIN is not.
@@ -29,6 +44,8 @@ jobs:
           CHAUFFEUR_TARBALL: https://github.com/wrkhse/chauffeur/releases/download/v1.0.0-rc.5/chauffeur-1.0.0-rc.5-linux-x64.tar.gz
           CHAUFFEUR_SHA256: 4f192618ccfa921ccd9540ad1a20f2da400d962b62513611bc07cbbecf3c717f
       - run: npm run check
+      - name: Core follow integration
+        run: SOURCEFED_TEST_CORE_BIN=$GITHUB_WORKSPACE/rust/target/release/sourcefed-core npm run integration -- core-follow.test.mjs
 
   pi-integration:
     name: Pi integration

@@ -2,6 +2,9 @@ import {
   JsonMonitorEventQueue,
   JsonMonitorStore,
   MonitorRuntime,
+  notifyAck,
+  closeMonitor,
+  clearClosed,
   type MonitorEventQueue,
   type MonitorRecord,
   type MonitorStore,
@@ -12,6 +15,7 @@ import {
   isSource,
   SOURCE_MAP,
   SOURCE_TYPES,
+  SOURCE_UNAVAILABLE,
   sourceDefinition,
   sourceForInput,
   sourceForWebhookPath,
@@ -111,6 +115,9 @@ export class SourcefedDaemon {
     try {
       const settled = await this.runtime.stop();
 
+      const monitors = await this.service.list();
+      for (const monitor of monitors) await closeMonitor(monitor.id);
+
       if (!settled) {
         console.warn(
           "[sourcefed] monitor ticks still in flight; keeping exclusive ownership of the state directory",
@@ -139,6 +146,9 @@ export class SourcefedDaemon {
     target: MonitorTarget,
     input: DaemonCreateInput,
   ): Promise<DaemonResult> {
+    const unavailable = SOURCE_UNAVAILABLE[input.sourceType];
+    if (unavailable) return { ok: false, error: unavailable };
+
     if (!(input.sourceType in SOURCE_MAP))
       return {
         ok: false,
@@ -156,6 +166,7 @@ export class SourcefedDaemon {
       pollIntervalSec:
         input.pollIntervalSec ?? definition.defaultPollIntervalSec ?? 60,
     });
+    clearClosed(result.monitor.id);
     return {
       ok: true,
       created: result.created,
@@ -207,6 +218,7 @@ export class SourcefedDaemon {
       };
     const stopped = await this.service.stop(id);
     if ("error" in stopped) return { ok: false, error: stopped.error };
+    await closeMonitor(id);
     await this.purgeMonitorEvents(monitor.target, id);
     // With nothing queued the purge drops nothing, so an ended record would outlive its stop.
     await this.removeDrainedEnded(monitor.target);
@@ -222,6 +234,7 @@ export class SourcefedDaemon {
       };
     const started = await this.service.start(id);
     if ("error" in started) return { ok: false, error: started.error };
+    clearClosed(id);
     return { ok: true, monitor: monitorView(started) };
   }
 
@@ -236,6 +249,7 @@ export class SourcefedDaemon {
         error: `monitor ${id} was not found for this target`,
       };
     await this.service.remove(id);
+    await closeMonitor(id);
     await this.purgeMonitorEvents(monitor.target, id);
     const key = targetKey(monitor.target);
     const ledger = this.admitted.get(key);
@@ -263,6 +277,15 @@ export class SourcefedDaemon {
     const queued = await this.queue.read(target);
     const acked = queued.filter((event) => eventIDs.includes(event.id));
     await this.queue.acknowledge(target, eventIDs);
+
+    const ackedByMonitor = new Map<string, string[]>();
+    for (const event of acked) {
+      const ids = ackedByMonitor.get(event.monitorID) ?? [];
+      ids.push(event.id);
+      ackedByMonitor.set(event.monitorID, ids);
+    }
+    for (const [monitorID, ids] of ackedByMonitor) notifyAck(monitorID, ids);
+
     const monitors = await this.service.list();
     const deliveryByMonitor = new Map(
       monitors.map((monitor) => [monitor.id, monitor.delivery] as const),

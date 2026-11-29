@@ -51,6 +51,7 @@ const PACKAGES = [
   "providers/yab",
   "providers/schedule",
   "providers/timer",
+  "providers/core-follow",
 ];
 
 run("node", ["scripts/build.mjs"], ROOT);
@@ -100,7 +101,12 @@ for (const name of scenarioNames.sort()) {
   try {
     execFileSync(process.execPath, [path.join(CONSUMER, "scenarios", name)], {
       cwd: CONSUMER,
-      env: cleanEnvironment(),
+      env: {
+        ...cleanEnvironment(),
+        ...(process.env.SOURCEFED_TEST_CORE_BIN
+          ? { SOURCEFED_TEST_CORE_BIN: process.env.SOURCEFED_TEST_CORE_BIN }
+          : {}),
+      },
       stdio: "inherit",
       timeout: 180_000,
     });

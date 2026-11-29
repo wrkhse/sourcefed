@@ -28,6 +28,9 @@ const DAEMON_ENVIRONMENT = [
   "SOURCEFED_ENABLE_WEBHOOKS",
   "SOURCEFED_WEBHOOK_HOST",
   "SOURCEFED_WEBHOOK_PORT",
+  "SOURCEFED_CORE_FOLLOW_BIN",
+  "SOURCEFED_TACK_SOCKET",
+  "SOURCEFED_CORE_FOLLOW_PLUGIN",
 ] as const;
 
 export function daemonEnvironment(host?: string): Record<string, string> {
