@@ -13,7 +13,6 @@ import {
 } from "./harness.mjs";
 
 const EVENT_LIMIT_MS = 25_000;
-const ACK_WAIT_MS = 10_000;
 // Lets a refused create settle before checking for a child connection.
 const ACK_SETTLE_MS = 1_000;
 
@@ -131,17 +130,21 @@ try {
   await a.client.close();
   await a.daemon.stop();
 
-  // Run B: the unacked id replays and the default subscription acknowledges it.
+  // Run B: the replay is delivered without auto-ack, and the daemon acknowledges it explicitly.
   const b = await start("core-follow-b");
   const replayed = [];
   let replay;
   const replayEvent = new Promise((resolve) => {
     replay = resolve;
   });
-  const subB = await b.client.subscribe(target, async (events) => {
-    replayed.push(...events);
-    if (replayed.some((entry) => entry.event.id === id)) replay();
-  });
+  const subB = await b.client.subscribe(
+    target,
+    async (events) => {
+      replayed.push(...events);
+      if (replayed.some((entry) => entry.event.id === id)) replay();
+    },
+    { acknowledge: false },
+  );
   stops.push(() => subB.close());
 
   assert(
@@ -156,31 +159,36 @@ try {
   assert(
     await waitUntil(async () => {
       const listed = await b.client.request("monitor.events", { target });
-      return !listed.events.some((entry) => entry.event.id === id);
-    }, ACK_WAIT_MS),
-    "ack did not drain " + id + " from the queue",
-  );
-  assert(
-    await waitUntil(
-      () =>
-        replayed.some(
-          (entry) =>
-            entry.event.id !== id && entry.event.id.startsWith("timer:demo:"),
-        ),
-      EVENT_LIMIT_MS,
-    ),
+      return listed.events.some(
+        (entry) =>
+          entry.event.id !== id && entry.event.id.startsWith("timer:demo:"),
+      );
+    }, EVENT_LIMIT_MS),
     "no fresh timer:demo event after " + id + " was acked",
   );
+  const acked = await b.client.request("monitor.ack", {
+    target,
+    eventIDs: [id],
+  });
+  assert(acked.ok, "ack the replayed id");
   assert(
     await waitUntil(async () => {
       const result = await b.client.request("monitor.status", {
         target,
         id: created.monitor.id,
       });
-      const sourceStatus = result.monitor.sourceStatus;
-      return sourceStatus.acked >= 1 && sourceStatus.pending === 0;
+      return (
+        JSON.stringify(result.monitor.sourceStatus) ===
+        JSON.stringify({ acked: 1, pending: 0, refused: {}, evicted: 0 })
+      );
     }, EVENT_LIMIT_MS),
-    "the fresh delivery was not confirmed before run B stopped",
+    "ack was not confirmed by the child",
+  );
+  await sleep(2_000);
+  assertEqual(
+    replayed.filter((entry) => entry.event.id === id).length,
+    1,
+    "the acked id replayed within the run",
   );
   await subB.close();
   await b.client.close();
@@ -188,33 +196,12 @@ try {
 
   // Run C: the acknowledged id is consumed, not delivered again.
   const c = await start("core-follow-c");
-  const listed = await c.client.request("monitor.list", { target });
-  const persisted = listed.monitors.find(
-    (monitor) => monitor.id === created.monitor.id,
-  );
-  assert(
-    persisted,
-    "the persisted core-follow monitor is listed after restart",
-  );
-  if (persisted.enabled === false) {
-    const restarted = await c.client.request("monitor.start", {
-      target,
-      id: persisted.id,
-    });
-    assert(restarted.ok, "start the persisted monitor: " + restarted.error);
-  }
-  const tackAtStart = tackCalls.length;
   const afterAck = [];
   const subC = await c.client.subscribe(target, async (events) => {
     afterAck.push(...events);
   });
   stops.push(() => subC.close());
 
-  const ackStatus = await c.client.request("monitor.status", {
-    target,
-    id: persisted.id,
-  });
-  const queued = await c.client.request("monitor.events", { target });
   assert(
     await waitUntil(
       () =>
@@ -225,23 +212,6 @@ try {
       EVENT_LIMIT_MS,
     ),
     `no fresh timer:demo event after the ack (the child is not firing): ` +
-      `delivered ids=${JSON.stringify(afterAck.map((entry) => entry.event.id))}; ` +
-      `sourceStatus=${JSON.stringify(ackStatus.monitor.sourceStatus)}; ` +
-      `persisted=${JSON.stringify({
-        id: persisted.id,
-        enabled: persisted.enabled,
-        lastPolledAt: persisted.lastPolledAt,
-        describe: persisted.describe,
-      })}; ` +
-      `tackCalls=${tackCalls.length}; ` +
-      `tackCallsInRunC=${tackCalls.length - tackAtStart}; ` +
-      `queuedEvents=${JSON.stringify(queued.events.map((e) => e.id))}; ` +
-      `logs=${JSON.stringify((await c.client.request("monitor.logs", { target })).logs.map((l) => l.id))}; ` +
-      `demoTackCalls=${
-        tackCalls.filter((call) =>
-          String(call.request?.call?.input?.id ?? "").includes("demo"),
-        ).length
-      }; ` +
       `daemonLog=${JSON.stringify(c.logs())}`,
   );
   assertEqual(
