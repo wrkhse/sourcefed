@@ -202,36 +202,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # One read of the head's check-runs, no polling. A core gate that is
-      # already failed or cancelled cannot be made green by this review; its
-      # own required check still blocks the merge. Only each name's newest
-      # concluded run counts: a later pass supersedes an older failure.
-      - name: Check core gates
-        id: core_checks
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          failed=$(gh api --paginate \
-            "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" | jq -s -r '
-            [.[].check_runs[]] as $runs
-            | ["rust", "mutants"]
-            | map(. as $name
-                | [$runs[] | select(.name == $name and .status == "completed")]
-                | sort_by(.completed_at // "") | reverse | .[0]
-                | select(.conclusion == "failure" or .conclusion == "cancelled")
-                | "\($name): \(.conclusion)") | .[]') || {
-              echo "::error::Could not read core check-runs at $HEAD_SHA."
-              exit 1
-            }
-          if [ -n "$failed" ]; then
-            echo "::error::Core gate failed or was cancelled at $HEAD_SHA: $failed"
-            exit 1
-          fi
       # A PR must not supply the scripts that judge it. Unchanged scripts and
       # the prompt come from the base SHA; a base-absent new file comes from
       # HEAD only after a git cat-file check, so a later PR cannot replace a
@@ -286,6 +256,36 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           NEEDS: ${{ toJSON(needs) }}
         run: bash .github/scripts/guard-review-inputs.sh
+      # One read of the head's check-runs, no polling. A core gate that is
+      # already failed or cancelled cannot be made green by this review; its
+      # own required check still blocks the merge. Only each name's newest
+      # concluded run counts: a later pass supersedes an older failure.
+      - name: Check core gates
+        id: core_checks
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          failed=$(gh api --paginate \
+            "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" | jq -s -r '
+            [.[].check_runs[]] as $runs
+            | ["rust", "mutants"]
+            | map(. as $name
+                | [$runs[] | select(.name == $name and .status == "completed")]
+                | sort_by(.completed_at // "") | reverse | .[0]
+                | select(.conclusion == "failure" or .conclusion == "cancelled")
+                | "\($name): \(.conclusion)") | .[]') || {
+              echo "::error::Could not read core check-runs at $HEAD_SHA."
+              exit 1
+            }
+          if [ -n "$failed" ]; then
+            echo "::error::Core gate failed or was cancelled at $HEAD_SHA: $failed"
+            exit 1
+          fi
       - name: Fetch PR metadata
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

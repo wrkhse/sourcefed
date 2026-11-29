@@ -34,6 +34,16 @@ word() {
   esac
 }
 
+display_name() {
+  case "$1" in
+    check) printf 'check' ;;
+    pi-integration) printf 'Pi integration' ;;
+    timer-integration) printf 'Timer integration' ;;
+    format) printf 'Format' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
 if ! blocked_rows=$(printf '%s\n' "$NEEDS" \
   | jq -r 'to_entries[]
            | select(.value.result != "success")
@@ -43,7 +53,7 @@ else
   blocked=()
   while IFS=$'\t' read -r name result; do
     if [[ -n "$name" ]]; then
-      blocked+=("dependency $name is $(word "$result")")
+      blocked+=("dependency $(display_name "$name") is $(word "$result")")
     fi
   done <<< "$blocked_rows"
 fi
@@ -52,7 +62,7 @@ if (( ${#blocked[@]} > 0 )); then
   if runs=$("$GH" api --paginate "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100"); then
     legs=$(printf '%s\n' "$runs" | jq -s -r '
       [.[].check_runs[]]
-      | map(select(.name == "Format" or .name == "Pi integration" or .name == "Timer integration" or .name == "check"))
+      | map(select((.name == "Format" or .name == "Pi integration" or .name == "Timer integration" or .name == "check") and (.name | test(" \\("))))
       | sort_by(.completed_at // "") | group_by(.name) | map(.[-1])
       | map(select(.conclusion != "success")
             | "dependency \(.name) is \(if .conclusion == "failure" then "red" else .conclusion end)")

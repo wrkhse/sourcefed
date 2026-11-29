@@ -33,6 +33,19 @@ invoke() {
     bash "$guard" >> "$tmp/out" 2>&1
 }
 
+# HEAD_REPO may be absent from the event payload entirely; the guard must
+# treat an unset value the same as a foreign repo and fail closed.
+invoke_unset() {
+  local needs="$1"
+  : > "$tmp/out"
+  rm -f -- "$tmp/gh.calls"
+  GH_CALLS="$tmp/gh.calls" \
+    REPO=owner/repo PR=7 HEAD_SHA=deadbeef \
+    NEEDS="$needs" \
+    GITHUB_OUTPUT="$tmp/out" GH="$tmp/gh" \
+    bash "$guard" >> "$tmp/out" 2>&1
+}
+
 has_line() {
   grep -Fxq -- "$2" "$1"
 }
@@ -87,8 +100,8 @@ if [ "$rc" -ne 1 ]; then
   printf 'FAIL: red-dependency case exited %s, expected exactly 1\n' "$rc" >&2
   exit 1
 fi
-if ! has_line "$tmp/out" '::error::review blocked: dependency format is red'; then
-  printf 'FAIL: red dependency was not named exactly as dependency format is red\n' >&2
+if ! has_line "$tmp/out" '::error::review blocked: dependency Format is red'; then
+  printf 'FAIL: red dependency was not named exactly as dependency Format is red\n' >&2
   exit 1
 fi
 if ! grep -qF 'pr comment' "$tmp/gh.calls"; then
@@ -96,6 +109,28 @@ if ! grep -qF 'pr comment' "$tmp/gh.calls"; then
   exit 1
 fi
 printf 'ok: red dependency named and commented\n'
+
+# 4. An absent HEAD_REPO is fork-equivalent: blocked by name, no gh call.
+rc=0
+invoke_unset "$all_green" || rc=$?
+if [ "$rc" -ne 1 ]; then
+  printf 'FAIL: unset HEAD_REPO case exited %s, expected exactly 1\n' "$rc" >&2
+  exit 1
+fi
+if ! has_line "$tmp/out" \
+  '::error::review blocked: pull request from a fork; no secrets for the reviewer'; then
+  printf 'FAIL: unset HEAD_REPO case did not emit the exact fork error line\n' >&2
+  exit 1
+fi
+if ! has_line "$tmp/out" 'allowed=false'; then
+  printf 'FAIL: unset HEAD_REPO case did not write allowed=false\n' >&2
+  exit 1
+fi
+if [ -s "$tmp/gh.calls" ]; then
+  printf 'FAIL: unset HEAD_REPO case called gh; no secret or comment may be used\n' >&2
+  exit 1
+fi
+printf 'ok: an unset HEAD_REPO is blocked by name with no gh call\n'
 
 # The review job lives in exactly one workflow; discover it rather than
 # naming a file. A missing or duplicated review job fails closed.
@@ -128,7 +163,12 @@ gate="steps.guard.outputs.allowed == 'true'"
 
 # Forks must reach the job so the guard can name the block; the job-level if:
 # may no longer exclude them on head.repo.full_name.
-job_if=$(awk '/^    if:/ { print; exit }' "$block")
+# The job-level if: may be folded over several lines; read the whole block.
+job_if=$(awk '
+  /^    if:/ { in_if = 1; print; next }
+  in_if && /^    [a-z]/ { exit }
+  in_if { print }
+' "$block")
 if [ -z "$job_if" ]; then
   printf 'FAIL: review job has no if: line\n' >&2
   exit 1
@@ -155,6 +195,18 @@ if ! awk '
 fi
 printf 'ok: trusted scripts pinned before guard\n'
 
+# Mirror that ordering on the head-reading steps: a fork or red dependency
+# must be named before the job reads check-runs or PR metadata with gh.
+guard_line=$(grep -nF -- '- name: Require successful dependencies' "$block" | cut -d: -f1 | head -n 1 || true)
+core_line=$(grep -nF -- '- name: Check core gates' "$block" | cut -d: -f1 | head -n 1 || true)
+fetch_line=$(grep -nF -- '- name: Fetch PR metadata' "$block" | cut -d: -f1 | head -n 1 || true)
+if [ -z "$guard_line" ] || [ -z "$core_line" ] || [ -z "$fetch_line" ] \
+  || [ "$guard_line" -ge "$core_line" ] || [ "$core_line" -ge "$fetch_line" ]; then
+  printf 'FAIL: Check core gates or Fetch PR metadata appears before the guard\n' >&2
+  exit 1
+fi
+printf 'ok: guard runs before Check core gates and Fetch PR metadata\n'
+
 # The guard itself must come from the base, never from the PR under review.
 if ! grep -qF '            .github/scripts/guard-review-inputs.sh \' "$block"; then
   printf 'FAIL: guard script is not in the base-script pin allowlist\n' >&2
@@ -169,19 +221,34 @@ if [ "$gate_count" -lt 4 ]; then
   exit 1
 fi
 
-# Every step that runs under always() needs the gate on its own if: line.
-for name in 'Review (fallback)' 'Post review' 'Enforce review verdict' \
-  'Require a fresh posted review'; do
-  if ! awk -v name="$name" -v needle="$gate" '
-    index($0, "- name: " name) { start = NR; next }
-    start && NR <= start + 4 && index($0, needle) { ok = 1; exit }
-    start && NR > start + 4 { exit }
-    END { exit !ok }
-  ' "$block"; then
-    printf 'FAIL: step %s has no guard gate within 4 lines\n' "$name" >&2
-    exit 1
-  fi
-done
+# Every step that runs under always() needs the gate on its own if: block,
+# whether that if: is a single line or a folded (if: >-) scalar.
+bad_steps=$(awk -v needle="$gate" '
+  function flush() {
+    if (name == "") return
+    if (index(if_text, "always()") && !index(if_text, needle)) print name
+    name = ""
+  }
+  /^      - / {
+    flush()
+    name = ""
+    if_text = ""
+    in_if = 0
+    if ($0 ~ /^      - name: /) { name = $0; sub(/^      - name: /, "", name) }
+    next
+  }
+  in_if && /^          / { if_text = if_text "\n" $0; next }
+  /^        if:/ { in_if = 1; if_text = $0; next }
+  in_if { in_if = 0 }
+  END { flush() }
+' "$block")
+if [ -n "$bad_steps" ]; then
+  while IFS= read -r name; do
+    printf 'FAIL: step %s runs under always() without the guard gate\n' \
+      "$name" >&2
+  done <<< "$bad_steps"
+  exit 1
+fi
 
 secret_count=$({ grep -oF 'secrets.OPENCODE_CLIENT_ID' "$block" || true; } \
   | wc -l | tr -d '[:space:]')
