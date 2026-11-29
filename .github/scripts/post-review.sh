@@ -84,12 +84,23 @@ events_diagnostics() {
   tail -n 5 -- "$events" | cut -c 1-400
 }
 
-# Prints the first verdict line, if present, without surrounding whitespace.
+# Prints the verdict only when it is the line immediately after a line-1
+# marker. A verdict-looking line quoted from the diff anywhere else is not a
+# verdict: returning empty makes validate_reply use the JSON-derived verdict.
 verdict_line() {
-  awk '
-    { line = $0; sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line) }
-    line ~ /^\*\*Verdict:[^*]*\*\*$/ {
-      print line
+  awk -v marker="$review_marker" '
+    NR == 1 {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (line != marker) exit
+      next
+    }
+    NR == 2 {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (line ~ /^\*\*Verdict:[^*]*\*\*$/) print line
       exit
     }
   '
@@ -513,7 +524,7 @@ minimize_old_reviews() {
 # missing or invalid findings block, or no review marker. Returns 2 for other
 # failures, such as an errored run.
 validate_reply() {
-  local events="$1" work="$2" verdict model_verdict
+  local events="$1" work="$2" verdict model_verdict first_line
 
   reply_text "$events" > "$work/reply" || return 2
 
@@ -525,8 +536,9 @@ validate_reply() {
 
   extract_findings "$work" || return $?
 
-  if ! grep -qF -- "$review_marker" "$work/reply"; then
-    printf 'ERROR: review reply has no %s marker\n' "$review_marker" >&2
+  first_line=$(awk 'NR == 1 { line = $0; sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line); print line; exit }' "$work/reply")
+  if [ "$first_line" != "$review_marker" ]; then
+    printf 'ERROR: review reply line 1 is not %s\n' "$review_marker" >&2
     return 1
   fi
 
@@ -536,7 +548,12 @@ validate_reply() {
   ' "$work/findings.json") || return 2
 
   model_verdict=$(verdict_line < "$work/reply") || return 2
-  if [ -n "$model_verdict" ] && [ "$model_verdict" != "$verdict" ]; then
+  if [ "$model_verdict" = '**Verdict: FIX FIRST**' ] && \
+     [ "$verdict" != '**Verdict: FIX FIRST**' ]; then
+    printf 'WARNING: findings say %s but the review says FIX FIRST; using FIX FIRST\n' \
+      "$verdict" >&2
+    verdict='**Verdict: FIX FIRST**'
+  elif [ -n "$model_verdict" ] && [ "$model_verdict" != "$verdict" ]; then
     printf 'WARNING: verdict %s disagrees with the findings JSON; using %s\n' \
       "$model_verdict" "$verdict" >&2
   fi
@@ -600,7 +617,7 @@ repair_reply() {
 # block, invalid findings JSON or no marker) gets one repair turn; a repaired reply
 # that is still invalid fails with the reason validation names.
 prepare() {
-  local events="$1" diff="$2" work="$3" repair_events="$4"
+  local events="$1" diff="$2" work="$3" repair_events="$4" docs_only="$5"
   local status=0 verdict
 
   events_summary "$events" 1
@@ -618,6 +635,12 @@ prepare() {
   esac
 
   IFS= read -r verdict < "$work/verdict"
+  # A docs-only PR is advisory: the findings still post, but the verdict does
+  # not gate the PR. Validation above stays strict for every PR.
+  if [ "$docs_only" = true ]; then
+    verdict='**Verdict: ADVISORY**'
+  fi
+
   marker_comment "$verdict" "$work/summary" "$work/findings.json" \
     > "$work/comment.json"
   right_lines "$diff" > "$work/right-lines"
@@ -635,7 +658,13 @@ main() (
   temp=$(mktemp -d "${out%/}/post-review.XXXXXX")
   trap 'rm -rf -- "$temp"' EXIT
 
-  prepare "$EVENTS" "$DIFF" "$temp" "${out%/}/review-repair.jsonl"
+  docs_only=false
+  docs_only_file="$(dirname -- "$DIFF")/docs-only.txt"
+  if [ -f "$docs_only_file" ]; then
+    IFS= read -r docs_only < "$docs_only_file" || :
+  fi
+
+  prepare "$EVENTS" "$DIFF" "$temp" "${out%/}/review-repair.jsonl" "$docs_only"
 
   comment_id=$(post_marker_comment "$temp/comment.json" \
     "$temp/comment-response.json")
