@@ -241,7 +241,8 @@ try {
         tackCalls.filter((call) =>
           String(call.request?.call?.input?.id ?? "").includes("demo"),
         ).length
-      }`,
+      }; ` +
+      `daemonLog=${JSON.stringify(c.logs())}`,
   );
   assertEqual(
     afterAck.some((entry) => entry.event.id === id),
@@ -342,7 +343,7 @@ async function start(name) {
   stops.push(daemon.stop);
   const client = await connectDaemonClient({ name, url: daemon.url });
   stops.push(() => client.close());
-  return { daemon, client };
+  return { daemon, client, logs: daemon.logs };
 }
 
 /** Whether `promise` settles within `ms`. */
