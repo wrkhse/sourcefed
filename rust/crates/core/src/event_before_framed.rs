@@ -38,11 +38,17 @@ use crate::{
 /// Longest wire deny reason accepted before it is logged.
 const MAX_PLUGIN_REASON_LEN: usize = 256;
 
+const MIN_IO_BUDGET: Duration = Duration::from_millis(1);
+
 /// Asks one named `eventBefore` hook for a verdict over one Unix socket.
 ///
 /// Each call opens a new connection. One deadline bounds validation, connect,
 /// write, read and decoding; a failed exchange keeps the event with a named
 /// reason.
+///
+/// A budget below one millisecond times out without connecting; once a
+/// stream is connected, its first frame is always written. An I/O step may
+/// overshoot the deadline by at most one millisecond.
 pub struct FramedEventBefore {
     socket: PathBuf,
     hook_name: String,
@@ -194,9 +200,19 @@ fn write_frame(
     deadline: Instant,
 ) -> Result<(), String> {
     let mut written = 0;
+    let mut first_write = true;
 
     while written < frame.len() {
-        let left = io_budget(deadline)?;
+        // The first write after connecting always gets a floored timeout;
+        // later writes keep the single deadline.
+        let left = if first_write {
+            first_write = false;
+            deadline
+                .saturating_duration_since(Instant::now())
+                .max(MIN_IO_BUDGET)
+        } else {
+            io_budget(deadline)?
+        };
         stream
             .set_write_timeout(Some(left))
             .map_err(|_| HOOK_CONNECT_REASON.to_owned())?;
@@ -219,9 +235,19 @@ fn write_frame(
 fn read_frame(stream: &mut UnixStream, deadline: Instant) -> Result<Value, String> {
     let mut frame = Vec::new();
     let mut chunk = [0_u8; 512];
+    let mut first_read = true;
 
     'frame: loop {
-        let left = io_budget(deadline)?;
+        // The first read after a written frame always gets a floored timeout
+        // so the daemon can answer; later reads keep the single deadline.
+        let left = if first_read {
+            first_read = false;
+            deadline
+                .saturating_duration_since(Instant::now())
+                .max(MIN_IO_BUDGET)
+        } else {
+            io_budget(deadline)?
+        };
         stream
             .set_read_timeout(Some(left))
             .map_err(|_| HOOK_CONNECT_REASON.to_owned())?;
@@ -301,7 +327,7 @@ fn annotation_fields(
     Ok(fields)
 }
 
-// The only source of remaining time for every step of one exchange.
+// The clock source for step budgets; connect and I/O apply io_budget before acting.
 fn remaining(deadline: Instant) -> Result<Duration, String> {
     let left = deadline.saturating_duration_since(Instant::now());
 
@@ -314,7 +340,7 @@ fn remaining(deadline: Instant) -> Result<Duration, String> {
 
 // A timeout below a millisecond can round down to zero, which blocks forever.
 fn io_budget_for(left: Duration) -> Result<Duration, String> {
-    if left < Duration::from_millis(1) {
+    if left < MIN_IO_BUDGET {
         return Err(HOOK_TIMEOUT_REASON.to_owned());
     }
 
@@ -348,7 +374,7 @@ const fn connect_retry(result: Result<(), Errno>) -> ConnectRetry {
 // A peer is trusted only when its socket path and its owner both check out.
 fn connect_within(path: &Path, deadline: Instant) -> Result<UnixStream, String> {
     validate_socket(path)?;
-    let _ = remaining(deadline)?;
+    let _ = io_budget(deadline)?;
 
     let address = SocketAddrUnix::new(path)
         .map_err(|_| HOOK_SOCKET_UNTRUSTED_REASON.to_owned())?;
@@ -364,7 +390,7 @@ fn connect_within(path: &Path, deadline: Instant) -> Result<UnixStream, String> 
     // connect is in progress, so retry both until the single deadline. Only
     // EINPROGRESS starts a real connect, which the poll path completes.
     loop {
-        let left = remaining(deadline)
+        let left = io_budget(deadline)
             .map_err(|_| HOOK_CONNECT_TIMEOUT_REASON.to_owned())?;
 
         match connect_retry(connect(&fd, &address)) {
@@ -513,6 +539,49 @@ mod tests {
 
     /// One verdict exchange never waits longer than this in a test.
     const BUDGET: Duration = Duration::from_secs(2);
+
+    #[test]
+    fn a_sub_millisecond_budget_never_opens_a_socket() {
+        let daemon = Daemon::new();
+        daemon.listener.set_nonblocking(true).unwrap();
+        let hook = FramedEventBefore::new(&daemon.socket, "quiet-bots");
+
+        let verdict = hook.verdict(&event(), Duration::from_micros(900));
+
+        assert_eq!(verdict, Err(HOOK_TIMEOUT_REASON.to_owned()));
+        assert_eq!(
+            daemon.listener.accept().unwrap_err().kind(),
+            ErrorKind::WouldBlock,
+            "a sub-millisecond budget must not open a connection"
+        );
+    }
+
+    #[test]
+    fn a_connected_stream_writes_its_frame_after_the_deadline() {
+        let (mut client, mut peer) = UnixStream::pair().unwrap();
+        let frame = b"{\"kind\":\"hook\"}\n";
+        let deadline = Instant::now();
+
+        assert_eq!(write_frame(&mut client, frame, deadline), Ok(()));
+
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut received = vec![0_u8; frame.len()];
+        peer.read_exact(&mut received).unwrap();
+
+        assert_eq!(received.as_slice(), frame);
+    }
+
+    #[test]
+    fn a_connected_stream_reads_its_reply_after_the_deadline() {
+        let (mut client, mut peer) = UnixStream::pair().unwrap();
+        peer.write_all(b"{\"ok\":true}\n").unwrap();
+        let deadline = Instant::now();
+
+        assert_eq!(
+            read_frame(&mut client, deadline).unwrap(),
+            serde_json::json!({ "ok": true })
+        );
+    }
 
     /// A listener on a temporary socket path, removed when the test ends.
     struct Daemon {
