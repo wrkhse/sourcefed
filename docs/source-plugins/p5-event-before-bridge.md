@@ -359,13 +359,12 @@ denied, nextest, doc tests and the docs build on the final tree; mutation
 testing covers the changed Rust files. Real Unix sockets in the existing
 framed-client harness provide the daemon boundary. The Check workflow runs
 `npm run check`, the format gate and the TypeScript integration tests,
-including the real-binary boundary test. That test keeps the restart
-scenario with the post-restart fresh-delivery expectation removed. The exact
-`sourceStatus` proof and the real-path raw-id ack test also live in the
-provider and daemon unit tests. The strengthened fresh-delivery-after-restart
-proof is tracked in issue [#173][restart]. Demo A in [chauffeur#92][issue] is
-the joint proof: a real Timer event crosses this bridge into a real OpenCode
-session.
+including the real-binary boundary test, which keeps main's restart scenario
+unchanged. The exact `sourceStatus` `acked: 1` / `pending: 0` proof and the
+real-path raw-id ack test live in the provider and daemon unit tests. The
+strengthened fresh-delivery-after-restart assertion is tracked in issue
+[#173][restart]. Demo A in [chauffeur#92][issue] is the joint proof: a real
+Timer event crosses this bridge into a real OpenCode session.
 
 ## Cutover prerequisites
 
