@@ -410,6 +410,10 @@ function appendStderr(runner: Runner, chunk: string | Buffer): void {
     // run so a second confirmation cannot count the same id twice.
     const wasAcked = runner.acked.delete(id);
     const wasEvicted = runner.evictedIDs.delete(id);
+    if (wasEvicted) {
+      const evictedAt = runner.evictedOrder.indexOf(id);
+      if (evictedAt >= 0) runner.evictedOrder.splice(evictedAt, 1);
+    }
     if (!wasAcked && !wasEvicted) continue;
     if (removed > 0)
       runner.ackConfirmed = saturatingAckCount(runner.ackConfirmed);

@@ -552,6 +552,34 @@ describe("core-follow bridge", () => {
     }
   });
 
+  test("a_re_evicted_id_is_still_counted_after_confirmation", async () => {
+    const cap = MAX_ACKED_IDS;
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("eviction-order", clock);
+    const id = h.context.monitorId;
+    const ids = Array.from({ length: 2 * cap }, (_, i) => `evict-${i}`);
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+      acknowledgeCoreFollow(id, ids.map((eventID) => queued(h, eventID)));
+      await flushAckWrites();
+      assert.equal(coreFollowAckStatus(id).evicted, cap);
+
+      for (const eventID of ids.slice(cap)) h.child().note(`sourcefed-core: ack ${eventID}: 1 event(s) removed\n`);
+      const before = coreFollowAckStatus(id).acked;
+      h.child().note(`sourcefed-core: ack ${ids[0]}: 1 event(s) removed\n`);
+      acknowledgeCoreFollow(id, [queued(h, ids[0])]);
+      await flushAckWrites();
+      const fresh = Array.from({ length: cap }, (_, i) => `fresh-${i}`);
+      acknowledgeCoreFollow(id, fresh.map((eventID) => queued(h, eventID)));
+      await flushAckWrites();
+      h.child().note(`sourcefed-core: ack ${ids[0]}: 1 event(s) removed\n`);
+      assert.equal(coreFollowAckStatus(id).acked - before, 2);
+    } finally {
+      await closeCoreFollow(id, h.deps);
+    }
+  });
+
   test("a_confirmed_ack_leaves_the_ledger", async () => {
     const clock = { now: new Date("2026-11-29T00:00:00Z") };
     const h = harness("confirm", clock);
