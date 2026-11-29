@@ -203,6 +203,7 @@ try {
     });
     assert(restarted.ok, "start the persisted monitor: " + restarted.error);
   }
+  const tackAtStart = tackCalls.length;
   const afterAck = [];
   const subC = await c.client.subscribe(target, async (events) => {
     afterAck.push(...events);
@@ -213,6 +214,7 @@ try {
     target,
     id: persisted.id,
   });
+  const queued = await c.client.request("monitor.events", { target });
   assert(
     await waitUntil(
       () =>
@@ -232,6 +234,9 @@ try {
         describe: persisted.describe,
       })}; ` +
       `tackCalls=${tackCalls.length}; ` +
+      `tackCallsInRunC=${tackCalls.length - tackAtStart}; ` +
+      `queuedEvents=${JSON.stringify(queued.events.map((e) => e.id))}; ` +
+      `logs=${JSON.stringify((await c.client.request("monitor.logs", { target })).logs.map((l) => l.id))}; ` +
       `demoTackCalls=${
         tackCalls.filter((call) =>
           String(call.request?.call?.input?.id ?? "").includes("demo"),
