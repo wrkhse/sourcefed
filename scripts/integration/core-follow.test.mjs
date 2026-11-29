@@ -238,6 +238,7 @@ try {
     assert(restarted.ok, "restart the persisted monitor: " + restarted.error);
   }
 
+  const tackAtStart = tackCalls.length;
   const afterAck = [];
   const subC = await c.client.subscribe(
     target,
@@ -247,6 +248,13 @@ try {
     { acknowledge: false },
   );
   stops.push(() => subC.close());
+
+  const queuedForC = await c.client.request("monitor.events", { target });
+  const statusForC = await c.client.request("monitor.status", {
+    target,
+    id: created.monitor.id,
+  });
+  const logsForC = await c.client.request("monitor.logs", { target });
 
   assert(
     await waitUntil(
@@ -263,6 +271,10 @@ try {
         enabled: persisted.enabled,
         lastPolledAt: persisted.lastPolledAt,
       })} ` +
+      `tackDelta=${tackCalls.length - tackAtStart} ` +
+      `queuedIds=${JSON.stringify(queuedForC.events.map((e) => e.id))} ` +
+      `sourceStatus=${JSON.stringify(statusForC.monitor?.sourceStatus)} ` +
+      `logIds=${JSON.stringify(logsForC.logs.map((l) => l.id))} ` +
       `daemonLog=${JSON.stringify(c.logs())}`,
   );
   assertEqual(
