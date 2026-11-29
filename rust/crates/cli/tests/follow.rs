@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 #[cfg(unix)]
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::iter;
 #[cfg(test)]
 #[cfg(unix)]
@@ -256,6 +256,18 @@ enum Reply {
     Close,
 }
 
+/// Writes a hook reply, accepting a closed peer as normal: the child can
+/// exit as soon as it has what it needs, so replying is expected to fail.
+#[cfg(test)]
+#[cfg(unix)]
+fn write_hook_reply(stream: &mut UnixStream, bytes: &[u8]) {
+    match stream.write_all(bytes) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
+        Err(error) => panic!("hook reply failed: {error}"),
+    }
+}
+
 /// Serves every connection until `stop` is set, returning the IDs it saw.
 #[cfg(test)]
 #[cfg(unix)]
@@ -312,10 +324,10 @@ fn serve(
                     });
                     let mut frame = serde_json::to_vec(&reply).unwrap();
                     frame.push(b'\n');
-                    stream.write_all(&frame).unwrap();
+                    write_hook_reply(&mut stream, &frame);
                 }
                 Reply::Malformed => {
-                    stream.write_all(b"not json\n").unwrap();
+                    write_hook_reply(&mut stream, b"not json\n");
                 }
                 Reply::Silent => {
                     silent.push(stream);
