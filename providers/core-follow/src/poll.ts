@@ -27,7 +27,14 @@ export const MAX_ACKED_IDS = 1000;
 export const MAX_ACK_STATUS_COUNT = 1_000_000;
 export const ACK_REFUSAL_PREFIX_MISMATCH = "core-ack-id-prefix-mismatch";
 export const ACK_REFUSAL_ID_TOO_LONG = "core-ack-id-too-long";
-export const ACK_REFUSAL_SYNTHETIC_EVENT = "core-ack-id-synthetic-event";
+export const ACK_REFUSAL_ID_MISSING = "core-ack-id-missing";
+export const ACK_REFUSAL_ID_EMPTY = "core-ack-id-empty";
+
+export type CoreFollowAckRefusal =
+  | typeof ACK_REFUSAL_PREFIX_MISMATCH
+  | typeof ACK_REFUSAL_ID_TOO_LONG
+  | typeof ACK_REFUSAL_ID_EMPTY
+  | typeof ACK_REFUSAL_ID_MISSING;
 
 const MAX_BUFFER_BYTES = 1024 * 1024;
 const STDERR_TAIL_BYTES = 4096;
@@ -53,7 +60,7 @@ export class CoreFollowBinaryNotAbsoluteError extends Error {
 }
 
 export class CoreFollowAckIdError extends Error {
-  constructor(readonly reason: string) {
+  constructor(readonly reason: CoreFollowAckRefusal) {
     super(reason);
     this.name = "core-follow-ack-id-error";
   }
@@ -117,6 +124,7 @@ type Runner = {
   ackOrder: string[];
   ackConfirmed: number;
   ackRefused: Map<string, number>;
+  ackEvicted: number;
   waiters: Set<(exited: boolean) => void>;
   writes: Promise<void>;
   context: SourceContext<CoreFollowSource>;
@@ -210,7 +218,7 @@ export function parseCoreLine(
   line: string,
   source: CoreFollowSource,
   now: () => Date,
-  onRefusal?: (reason: string) => void,
+  onRefusal?: (reason: CoreFollowAckRefusal) => void,
 ): MonitorEvent | undefined {
   let parsed: unknown;
   try {
@@ -222,8 +230,12 @@ export function parseCoreLine(
   const raw = parsed as Record<string, unknown>;
 
   const id = typeof raw.id === "string" ? raw.id : undefined;
-  if (id !== undefined && Buffer.byteLength(id, "utf8") > MAX_ACK_ID_BYTES) {
-    onRefusal?.("core-ack-id-too-long");
+  if (id === undefined || id === "") {
+    onRefusal?.(ACK_REFUSAL_ID_MISSING);
+    return undefined;
+  }
+  if (Buffer.byteLength(id, "utf8") > MAX_ACK_ID_BYTES) {
+    onRefusal?.(ACK_REFUSAL_ID_TOO_LONG);
     console.warn("core-ack-id-too-long");
     return undefined;
   }
@@ -259,7 +271,10 @@ function writeAck(runner: Runner, id: string): void {
         runner.ackOrder.push(id);
         while (runner.ackOrder.length > MAX_ACKED_IDS) {
           const oldest = runner.ackOrder.shift();
-          if (oldest !== undefined) runner.acked.delete(oldest);
+          if (oldest !== undefined) {
+            runner.acked.delete(oldest);
+            runner.ackEvicted = saturatingAckCount(runner.ackEvicted);
+          }
         }
       }
       if (!runner.stopped) runner.child.stdin?.write(`ack ${id}\n`);
@@ -283,6 +298,7 @@ export type CoreFollowAckStatus = {
   acked: number;
   pending: number;
   refused: Record<string, number>;
+  evicted: number;
 };
 
 /** Strip exactly one monitor-id prefix; the remainder is the child's raw id. */
@@ -292,8 +308,7 @@ export function rawAckID(monitorID: string, queuedID: string): string {
     throw new CoreFollowAckIdError(ACK_REFUSAL_PREFIX_MISMATCH);
 
   const raw = queuedID.slice(prefix.length);
-  if (raw === "" || raw === "overflow")
-    throw new CoreFollowAckIdError(ACK_REFUSAL_SYNTHETIC_EVENT);
+  if (raw === "") throw new CoreFollowAckIdError(ACK_REFUSAL_ID_EMPTY);
   if (Buffer.byteLength(raw, "utf8") > MAX_ACK_ID_BYTES)
     throw new CoreFollowAckIdError(ACK_REFUSAL_ID_TOO_LONG);
 
@@ -304,7 +319,7 @@ export function saturatingAckCount(value: number): number {
   return value >= MAX_ACK_STATUS_COUNT ? MAX_ACK_STATUS_COUNT : value + 1;
 }
 
-function refuseAck(runner: Runner, reason: string): void {
+function refuseAck(runner: Runner, reason: CoreFollowAckRefusal): void {
   runner.refusals.add(reason);
   runner.ackRefused.set(
     reason,
@@ -315,12 +330,13 @@ function refuseAck(runner: Runner, reason: string): void {
 /** Cumulative confirmation and refusal counts for a live monitor. */
 export function coreFollowAckStatus(monitorID: string): CoreFollowAckStatus {
   const runner = registry().get(monitorID);
-  if (!runner) return { acked: 0, pending: 0, refused: {} };
+  if (!runner) return { acked: 0, pending: 0, refused: {}, evicted: 0 };
 
   return {
     acked: runner.ackConfirmed,
     pending: runner.acked.size,
     refused: Object.fromEntries(runner.ackRefused),
+    evicted: runner.ackEvicted,
   };
 }
 
@@ -548,6 +564,7 @@ function createRunner(
     ackOrder: [],
     ackConfirmed: 0,
     ackRefused: new Map<string, number>(),
+    ackEvicted: 0,
     exited: true,
     killed: false,
     waiters: new Set<(exited: boolean) => void>(),
@@ -620,7 +637,7 @@ export async function pollCoreFollow(
   const events: MonitorEvent[] = [];
   for (const line of lines) {
     const event = parseCoreLine(line, context.source, context.now, (reason) =>
-      runner.refusals.add(reason),
+      refuseAck(runner, reason),
     );
     if (!event) continue;
 

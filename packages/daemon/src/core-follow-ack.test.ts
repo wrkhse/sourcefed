@@ -85,7 +85,7 @@ type Harness = {
   context: CoreFollowContext;
 };
 
-function makeHarness(label: string): Harness {
+function makeHarness(label: string, queueLimit = 1000): Harness {
   const source: CoreFollowSource = {
     type: "core-follow",
     job: "demo",
@@ -112,7 +112,7 @@ function makeHarness(label: string): Harness {
     summary: "red proof fired",
     actionable: true,
   };
-  const queue = new InMemoryMonitorEventQueue();
+  const queue = new InMemoryMonitorEventQueue(queueLimit);
   const daemon = new SourcefedDaemon({
     store: new InMemoryMonitorStore({ monitors: [monitor] }),
     eventQueue: queue,
@@ -184,10 +184,11 @@ describe("core-follow ack through the daemon", () => {
         { target: monitor.target, id: monitor.id },
       )) as { ok: boolean; monitor?: MonitorView };
       assert.equal(beforeStatus.ok, true);
-      assert.deepEqual(beforeStatus.monitor?.coreFollowAck, {
+      assert.deepEqual(beforeStatus.monitor?.sourceStatus, {
         acked: 0,
         pending: 1,
         refused: {},
+        evicted: 0,
       });
 
       child.releaseConfirmations();
@@ -197,10 +198,11 @@ describe("core-follow ack through the daemon", () => {
         { target: monitor.target, id: monitor.id },
       )) as { ok: boolean; monitor?: MonitorView };
       assert.equal(afterStatus.ok, true);
-      assert.deepEqual(afterStatus.monitor?.coreFollowAck, {
+      assert.deepEqual(afterStatus.monitor?.sourceStatus, {
         acked: 1,
         pending: 0,
         refused: {},
+        evicted: 0,
       });
 
       assert.deepEqual(child.notes, [
@@ -213,44 +215,116 @@ describe("core-follow ack through the daemon", () => {
   });
 
   test("a_synthetic_overflow_ack_is_never_forwarded_to_the_child", async () => {
-    const { monitor, queue, daemon, child, deps, context } =
-      makeHarness("overflow");
+    const { monitor, queue, daemon, child, deps, context } = makeHarness(
+      "overflow",
+      2,
+    );
 
     try {
       await pollCoreFollow(context, deps);
 
-      const overflow: MonitorEvent = {
-        source: monitor.source,
-        kind: "overflow",
-        id: "overflow",
-        at: FIXED_AT,
-        summary:
-          `Sourcefed dropped 1 unacknowledged event of monitor ${monitor.id}; ` +
-          "re-list its source",
-        body:
-          "A target holds at most 1,000 unacknowledged events, and the oldest " +
-          "go first. Acknowledge events once they are handled.",
-        actionable: true,
-        subject: { type: "monitor", key: monitor.id, dropped: 1 },
-      };
-      const queued = await queue.enqueue({ monitor, event: overflow });
+      for (const id of ["one", "two", "three"]) {
+        const event: MonitorEvent = {
+          source: monitor.source,
+          kind: "timer.fired",
+          id,
+          at: FIXED_AT,
+          summary: `tick ${id}`,
+          actionable: true,
+        };
+        await queue.enqueue({ monitor, event });
+      }
+
+      const queued = (await queue.read(monitor.target)).find(
+        (entry) => entry.event.kind === "overflow",
+      );
+      assert(queued);
       assert.equal(queued.id, `${monitor.id}:overflow`);
 
       await daemon.acknowledgeEvents(monitor.target, [queued.id]);
       await flushAckWrites();
 
       assert.deepEqual(child.writes, []);
+      assert.equal(
+        (await queue.read(monitor.target)).some(
+          (entry) => entry.id === queued.id,
+        ),
+        false,
+      );
 
       const status = (await dispatchDaemonRequest(daemon, "monitor.status", {
         target: monitor.target,
         id: monitor.id,
       })) as { ok: boolean; monitor?: MonitorView };
       assert.equal(status.ok, true);
-      assert.deepEqual(status.monitor?.coreFollowAck, {
+      assert.deepEqual(status.monitor?.sourceStatus, {
         acked: 0,
         pending: 0,
-        refused: { "core-ack-id-synthetic-event": 1 },
+        refused: {},
+        evicted: 0,
       });
+    } finally {
+      await closeCoreFollow(monitor.id, deps);
+    }
+  });
+
+  test("a_replay_after_confirmation_moves_through_pending_again", async () => {
+    const { monitor, event, queue, daemon, child, deps, context } =
+      makeHarness("replay");
+    const statusOf = async () => {
+      const result = (await dispatchDaemonRequest(daemon, "monitor.status", {
+        target: monitor.target,
+        id: monitor.id,
+      })) as { ok: boolean; monitor?: MonitorView };
+      assert.equal(result.ok, true);
+      return result.monitor?.sourceStatus;
+    };
+
+    try {
+      await pollCoreFollow(context, deps);
+      child.holdConfirmations();
+
+      const first = await queue.enqueue({ monitor, event });
+      child.line(event);
+      await daemon.acknowledgeEvents(monitor.target, [first.id]);
+      await flushAckWrites();
+
+      child.releaseConfirmations();
+      assert.deepEqual(await statusOf(), {
+        acked: 1,
+        pending: 0,
+        refused: {},
+        evicted: 0,
+      });
+
+      child.line(event);
+      await pollCoreFollow(context, deps);
+      assert.deepEqual(await statusOf(), {
+        acked: 1,
+        pending: 0,
+        refused: {},
+        evicted: 0,
+      });
+
+      child.holdConfirmations();
+      const replayed = await queue.enqueue({ monitor, event });
+      await daemon.acknowledgeEvents(monitor.target, [replayed.id]);
+      await flushAckWrites();
+      assert.deepEqual(await statusOf(), {
+        acked: 1,
+        pending: 1,
+        refused: {},
+        evicted: 0,
+      });
+
+      child.releaseConfirmations();
+      assert.deepEqual(await statusOf(), {
+        acked: 2,
+        pending: 0,
+        refused: {},
+        evicted: 0,
+      });
+      assert.deepEqual(child.pending, []);
     } finally {
       await closeCoreFollow(monitor.id, deps);
     }

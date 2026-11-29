@@ -1,6 +1,7 @@
 import * as v from "valibot";
 import { defineSource, type SourceDefinition } from "@sourcefed/sdk";
 import {
+  coreFollowAckStatus,
   coreFollowRefusalsFor,
   coreFollowSourceKey,
   pollCoreFollow,
@@ -54,6 +55,7 @@ export const coreFollowSource: SourceDefinition<CoreFollowSource> = {
     return parts.join(" · ");
   },
   describe: (source) => `Core follow ${source.job} (every ${source.every}s)`,
+  status: (monitorID: string) => coreFollowAckStatus(monitorID),
   icon: "󰐅",
   defaultPollIntervalSec: 15,
   poll: ({ source, cursor, monitorId, now }) =>

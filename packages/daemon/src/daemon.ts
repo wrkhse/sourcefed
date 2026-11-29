@@ -11,7 +11,6 @@ import {
   type MonitorTarget,
   type QueuedMonitorEvent,
 } from "@sourcefed/core";
-import { coreFollowAckStatus } from "@sourcefed/provider-core-follow";
 import {
   isSource,
   SOURCE_MAP,
@@ -280,7 +279,12 @@ export class SourcefedDaemon {
     await this.queue.acknowledge(target, eventIDs);
 
     const ackedByMonitor = new Map<string, string[]>();
+    // The overflow marker is daemon-side, not a child event: it leaves the
+    // queue but is never forwarded as an ack. A bare "overflow" cannot be a real
+    // sourcefed-core follow id: rust/crates/core/src/event.rs derives ids as
+    // <source>:<key>:<at> with a colon-bearing key, so it is a daemon marker.
     for (const event of acked) {
+      if (event.event.kind === "overflow") continue;
       const ids = ackedByMonitor.get(event.monitorID) ?? [];
       ids.push(event.id);
       ackedByMonitor.set(event.monitorID, ids);
@@ -561,10 +565,7 @@ export function monitorView(monitor: MonitorRecord): MonitorView {
       monitor.cursors.__lastPolledAt ?? monitor.cursors.__lastAttemptAt,
     ),
     webhookHeartbeatAt: cursorTime(monitor.cursors.__webhookHeartbeatAt),
-    coreFollowAck:
-      monitor.source.type === "core-follow"
-        ? coreFollowAckStatus(monitor.id)
-        : undefined,
+    sourceStatus: definition.status?.(monitor.id),
   };
 }
 

@@ -19,7 +19,6 @@ import { coreFollowSource } from "./monitor.ts";
 import {
   ACK_REFUSAL_ID_TOO_LONG,
   ACK_REFUSAL_PREFIX_MISMATCH,
-  ACK_REFUSAL_SYNTHETIC_EVENT,
   acknowledgeCoreFollow,
   BACKOFF_MS,
   closeCoreFollow,
@@ -258,6 +257,33 @@ describe("core-follow bridge", () => {
         `ack ${line.id}\n`,
         `ack ${line.id}\n`,
       ]);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("an_id_less_child_line_is_refused_by_name", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("id-less", clock);
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+
+      h.child().line({ kind: "timer.fired", summary: "no id" });
+      h.child().line({ id: "", kind: "timer.fired", summary: "empty id" });
+
+      const refused = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(eventsOf(refused), []);
+      assert.deepEqual(coreFollowAckStatus(h.context.monitorId).refused, {
+        "core-ack-id-missing": 2,
+      });
+
+      h.child().line({ id: "id-less-valid", kind: "timer.fired" });
+      const delivered = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(
+        eventsOf(delivered).map((event) => event.id),
+        ["id-less-valid"],
+      );
     } finally {
       await closeCoreFollow(h.context.monitorId, h.deps);
     }
@@ -504,6 +530,7 @@ describe("core-follow bridge", () => {
         coreFollowAckStatus(h.context.monitorId).pending,
         MAX_ACKED_IDS,
       );
+      assert.equal(coreFollowAckStatus(h.context.monitorId).evicted, 1);
 
       // The oldest id fell off the bounded ledger, so its replay is delivered.
       h.child().line({ id: ids[0], kind: "timer.fired" });
@@ -756,21 +783,34 @@ describe("core-follow bridge", () => {
 
       acknowledgeCoreFollow(h.context.monitorId, [
         "wrong:id",
-        h.context.monitorId + ":overflow",
-        h.context.monitorId + ":" + "x".repeat(MAX_ACK_ID_BYTES + 1),
+        h.context.monitorId + ":",
       ]);
       await flushAckWrites();
 
       assert.deepEqual(h.child().writes, []);
       assert.deepEqual(coreFollowAckStatus(h.context.monitorId).refused, {
         "core-ack-id-prefix-mismatch": 1,
-        "core-ack-id-synthetic-event": 1,
-        "core-ack-id-too-long": 1,
+        "core-ack-id-empty": 1,
       });
 
       acknowledgeCoreFollow(h.context.monitorId, [queued(h, "valid-1")]);
       await flushAckWrites();
       assert.deepEqual(h.child().writes, ["ack valid-1\n"]);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("a_real_child_event_named_overflow_can_be_acked", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("overflow", clock);
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, "overflow")]);
+      await flushAckWrites();
+      assert.deepEqual(h.child().writes, ["ack overflow\n"]);
     } finally {
       await closeCoreFollow(h.context.monitorId, h.deps);
     }
@@ -793,6 +833,7 @@ describe("core-follow bridge", () => {
         acked: 0,
         pending: 1,
         refused: {},
+        evicted: 0,
       });
 
       h.child().note("sourcefed-core: ack status-1: 1 event(s) removed\n");
@@ -800,6 +841,7 @@ describe("core-follow bridge", () => {
         acked: 1,
         pending: 0,
         refused: {},
+        evicted: 0,
       });
 
       acknowledgeCoreFollow(id, [queued(h, line.id)]);
@@ -808,6 +850,7 @@ describe("core-follow bridge", () => {
         acked: 1,
         pending: 1,
         refused: {},
+        evicted: 0,
       });
 
       h.child().note("sourcefed-core: ack status-1: 0 event(s) removed\n");
@@ -815,6 +858,7 @@ describe("core-follow bridge", () => {
         acked: 1,
         pending: 0,
         refused: {},
+        evicted: 0,
       });
 
       assert.equal(saturatingAckCount(0), 1);

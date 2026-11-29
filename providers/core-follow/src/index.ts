@@ -1,8 +1,9 @@
 export { CoreFollowMonitor, coreFollowSource } from "./monitor.ts";
 export {
+  ACK_REFUSAL_ID_EMPTY,
+  ACK_REFUSAL_ID_MISSING,
   ACK_REFUSAL_ID_TOO_LONG,
   ACK_REFUSAL_PREFIX_MISMATCH,
-  ACK_REFUSAL_SYNTHETIC_EVENT,
   acknowledgeCoreFollow,
   BACKOFF_MS,
   closeCoreFollow,
@@ -30,6 +31,7 @@ export {
   restartLimitLabelFor,
   RESTART_LIMIT_DETAIL,
   saturatingAckCount,
+  type CoreFollowAckRefusal,
   type CoreFollowAckStatus,
   type CoreFollowDeps,
 } from "./poll.ts";

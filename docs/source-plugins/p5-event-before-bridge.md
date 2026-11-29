@@ -165,9 +165,13 @@ Queued ids are `<monitor.id>:<raw event id>`. The bridge removes exactly one
 `<monitor.id>:` prefix and writes the raw child id as `ack <raw event id>\n`.
 Both monitor ids and raw ids may contain `:`, so the boundary is an exact
 one-prefix removal, not a split. The bridge refuses an id with a named reason
-when the exact prefix is absent, when the raw remainder exceeds
-`MAX_ACK_ID_BYTES = 256`, or when the raw id is the daemon's synthetic
-`overflow` event.
+when the exact prefix is absent, when the raw remainder is empty, or when it
+exceeds `MAX_ACK_ID_BYTES = 256`. The daemon filters its synthetic `overflow`
+event by event kind before it forwards acks, so that event leaves the queue and
+is never written to the child; a real child event with the raw id `overflow` is
+still acked. A child line with no id or an empty id is a protocol violation,
+because the Rust `Event` requires a non-empty id of 1 to 256 bytes;
+`parseCoreLine` rejects it as `core-ack-id-missing` with no delivery.
 
 The bridge checks the job against the same 128-byte cap at
 `monitor.create` and returns `core-follow-job-too-long`; a test asserts a
@@ -223,9 +227,9 @@ Bounds, all named in one place:
   child. An over-cap id is refused at intake as `core-ack-id-too-long` with
   no delivery, and `ack <raw event id>\n` is at most 261 bytes, within Rust's
   512-byte stdin cap. The byte cap is checked on the raw remainder after the
-  prefix is removed. The three refusal reasons are
-  `core-ack-id-prefix-mismatch`, `core-ack-id-too-long` and
-  `core-ack-id-synthetic-event`.
+  prefix is removed, and an empty remainder is refused. The four refusal
+  reasons are `core-ack-id-prefix-mismatch`, `core-ack-id-too-long`,
+  `core-ack-id-empty` and `core-ack-id-missing`.
 - **Child deadline:** `CORE_FOLLOW_IDLE_MS = 2 * every * 1000 + CORE_FOLLOW_MARGIN_MS`,
   with `CORE_FOLLOW_MARGIN_MS = 30_000`; two periods cover the fixture's
   alternate drop, and the margin covers scheduling jitter. The limit derives
@@ -249,21 +253,27 @@ Bounds, all named in one place:
 - **Ack framing:** the written line is `ack <raw event id>\n`, one per
   delivered event, serialized, only after `acknowledgeEvents`; `stop\n` on
   shutdown. No ack is written on stdout, at startup, or before delivery.
-- **Ack confirmation status:** `MonitorView.coreFollowAck` is exactly
-  `{ acked: number; pending: number; refused: Record<string, number> }`.
+- **Ack confirmation status:** a source may expose an optional generic status
+  hook. The core-follow source's hook returns exactly
+  `{ acked: number; pending: number; refused: Record<string, number>;
+  evicted: number }`. `monitorView` renders any source's hook result under the
+  single generic `MonitorView.sourceStatus` field, absent when the source has
+  no hook, so the daemon has no source-specific branch. A hook must return
+  small, fixed-shape JSON.
   `acked` counts acks the child confirmed with
   `sourcefed-core: ack <id>: N event(s) removed` where N is at least 1; the
   child also prints the line when 0 events were removed, and that does not
   count. `pending` counts acks forwarded but not yet confirmed; `refused`
-  counts refusals by named reason.
-  `acked` and each `refused` value are plain integers that saturate at
-  `MAX_ACK_STATUS_COUNT = 1_000_000`; `pending` is bounded by the ledger cap
-  `MAX_ACKED_IDS = 1000`. The field exists only for `core-follow` monitors and
+  counts refusals by named reason; `evicted` counts acks dropped from the
+  bounded pending ledger when it holds `MAX_ACKED_IDS = 1000` entries.
+  `acked`, `evicted` and each `refused` value are plain integers that
+  saturate at `MAX_ACK_STATUS_COUNT = 1_000_000`; `pending` never exceeds
+  `MAX_ACKED_IDS`. Only `core-follow` monitors carry the field today, and it
   is developer-facing until cutover. The `monitor.status` RPC returns it in
-  `result.monitor.coreFollowAck`, and `sourcefed monitor status --id
+  `result.monitor.sourceStatus`, and `sourcefed monitor status --id
   <MONITOR_ID>` prints it as JSON. A confirmed delivery reads
-  `{"acked": 1, "pending": 0, "refused": {}}`; a joint demo asserts exactly
-  those two numbers.
+  `{"acked": 1, "pending": 0, "refused": {}, "evicted": 0}`. These fields are
+  the observable for ack delivery through `monitor.status`.
 
 The TypeScript side holds no verdict logic: it never imports tack wire types,
 never opens the tack socket and never parses an `eventBefore` outcome. The
@@ -297,17 +307,33 @@ child and a fake `session.synthetic`:
 - `a_daemon_ack_removes_exactly_one_child_event_and_confirms` drives
   `createQueuedMonitorEvent` through `SourcefedDaemon.acknowledgeEvents` and
   asserts the exact one-event-removed note and no child queue entry. Through
-  `monitor.status`, `coreFollowAck` reads `{ acked: 0, pending: 1, refused: {} }`
-  and then `{ acked: 1, pending: 0, refused: {} }`.
+  `monitor.status`, `sourceStatus` reads
+  `{ acked: 0, pending: 1, refused: {}, evicted: 0 }` and then
+  `{ acked: 1, pending: 0, refused: {}, evicted: 0 }`.
 - `a_synthetic_overflow_ack_is_never_forwarded_to_the_child` asserts the
-  daemon's `overflow` event writes no ack line and counts as
-  `core-ack-id-synthetic-event`.
+  daemon removes its synthetic `overflow` event from the queue by event kind,
+  writes no ack line for it and records no refusal.
+- `a_real_child_event_named_overflow_can_be_acked` asserts a child event
+  with the raw id `overflow` is forwarded as `ack overflow` and confirmed.
+- The real queue overflow path pushes past `TARGET_QUEUE_LIMIT` through the
+  daemon queue and asserts the synthetic event is dropped without a child
+  write while the surviving child events still ack.
+- `an_id_less_child_line_is_refused_by_name` asserts a child line with no id
+  and one with an empty id are each rejected by `parseCoreLine` as
+  `core-ack-id-missing`, with no delivery and a counted refusal.
+- `a_replay_after_confirmation_moves_through_pending_again` asserts an id
+  replayed after its confirmation is forwarded again, reads `pending: 1`
+  and then confirms.
 - `raw_ids_with_colons_are_stripped_by_one_exact_prefix` asserts monitor ids
   and raw ids containing `:` yield the exact raw id.
-- `malformed_acks_are_refused_by_name` asserts a missing prefix and an
-  over-cap raw remainder write nothing and count under their named reasons.
-- `ack_status_counts_and_saturates` asserts `acked`, `pending` and `refused`
-  move as described and `acked` stops at `MAX_ACK_STATUS_COUNT`.
+- `malformed_acks_are_refused_by_name` asserts a missing prefix, an empty raw
+  remainder and an over-cap raw remainder write nothing and count under
+  `core-ack-id-prefix-mismatch`, `core-ack-id-empty` and
+  `core-ack-id-too-long`.
+- `ack_status_counts_and_saturates` asserts `acked`, `pending`, `refused`
+  and `evicted` move as described, that the pending ledger evicts its oldest
+  entry at `MAX_ACKED_IDS`, and that `acked`, `evicted` and each refused
+  value stop at `MAX_ACK_STATUS_COUNT`.
 
 `scripts/integration/core-follow.test.mjs` runs the real built
 `sourcefed-core` binary under the bridge with the existing fake tack socket.
@@ -342,7 +368,7 @@ session.
 | Surface        | `core-follow` registers only with `SOURCEFED_CORE_FOLLOW_BIN`; no guide or skills entry before cutover | manager    | 2026-11-28 |
 | Seen-check     | `store.is_seen` before `decide_before` so a replayed id makes no hook call                             | manager    | 2026-11-29 |
 | Ack id         | Strip one exact `<monitor.id>:` prefix so the child gets the raw id; refusals are named                | manager    | 2026-11-29 |
-| Ack status     | Bounded per-monitor counts on `MonitorView.coreFollowAck`, read through `monitor.status`               | manager    | 2026-11-29 |
+| Ack status     | Bounded counts from an optional source status hook, shown as `MonitorView.sourceStatus`                | manager    | 2026-11-29 |
 
 P5 leaves no open question: `core-follow` is a provider package in
 `SOURCE_MAP` that shares the daemon's queue, target and delivery paths.
