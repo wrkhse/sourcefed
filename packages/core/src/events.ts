@@ -121,7 +121,12 @@ function recordOverflow(
 ): void {
   const id = `${lost.monitorID}:overflow`;
   const existing = events.find(
-    (event) => event.id === id && sameTarget(event.target, lost.target),
+    (event) =>
+      event.id === id &&
+      sameTarget(event.target, lost.target) &&
+      event.synthetic === true &&
+      event.event.kind === "overflow" &&
+      event.event.id === "overflow",
   );
   const dropped = Number(existing?.event.subject?.dropped ?? 0) + 1;
   const at = new Date().toISOString();
@@ -137,11 +142,20 @@ function recordOverflow(
   };
   if (existing) {
     existing.event = event;
-    existing.synthetic = true;
     return;
   }
+  let markerID = id;
+  let suffix = 1;
+  while (
+    events.some(
+      (entry) => entry.id === markerID && sameTarget(entry.target, lost.target),
+    )
+  ) {
+    markerID = `${id}:marker-${suffix}`;
+    suffix += 1;
+  }
   events.push({
-    id,
+    id: markerID,
     monitorID: lost.monitorID,
     target: lost.target,
     event,

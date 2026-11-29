@@ -363,6 +363,60 @@ describe("core-follow ack through the daemon", () => {
     }
   });
 
+  test("a_real_overflow_event_survives_a_queue_overflow_and_is_acked", async () => {
+    const { monitor, queue, daemon, child, deps, context } = makeHarness(
+      "overflow-collision",
+      2,
+    );
+    const real: MonitorEvent = {
+      source: monitor.source,
+      kind: "overflow",
+      id: "overflow",
+      at: FIXED_AT,
+      summary: "a real child event whose kind and raw id are both overflow",
+      actionable: true,
+    };
+    const ticks: MonitorEvent[] = ["one", "two", "three"].map((id) => ({
+      source: monitor.source,
+      kind: "timer.fired",
+      id,
+      at: FIXED_AT,
+      summary: `tick ${id}`,
+      actionable: true,
+    }));
+
+    try {
+      await pollCoreFollow(context, deps);
+
+      const queuedReal = await queue.enqueue({ monitor, event: real });
+      assert.equal(queuedReal.id, `${monitor.id}:overflow`);
+
+      for (const tick of ticks) {
+        await queue.enqueue({ monitor, event: tick });
+      }
+
+      const entries = await queue.read(monitor.target);
+      const survivedReal = entries.find((entry) => entry.id === queuedReal.id);
+      assert(survivedReal);
+      assert.equal(survivedReal.event.kind, "overflow");
+      assert.equal(survivedReal.event.id, "overflow");
+      assert.equal(survivedReal.event.summary, real.summary);
+      assert.equal(survivedReal.synthetic, undefined);
+
+      const synthetic = entries.find((entry) => entry.synthetic === true);
+      assert(synthetic);
+      assert.notEqual(synthetic.id, queuedReal.id);
+
+      child.line(real);
+      await daemon.acknowledgeEvents(monitor.target, [queuedReal.id]);
+      await flushAckWrites();
+
+      assert.deepEqual(child.writes, ["ack overflow\n"]);
+    } finally {
+      await closeCoreFollow(monitor.id, deps);
+    }
+  });
+
   test("a_replay_after_confirmation_moves_through_pending_again", async () => {
     const { monitor, event, queue, daemon, child, deps, context } =
       makeHarness("replay");
