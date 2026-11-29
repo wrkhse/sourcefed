@@ -4,6 +4,8 @@ export {
   BACKOFF_MS,
   closeCoreFollow,
   coreFollowAckCount,
+  coreFollowBinary,
+  CoreFollowBinaryNotConfiguredError,
   CORE_FOLLOW_MARGIN_MS,
   coreFollowIdleMs,
   coreFollowRefusalsFor,

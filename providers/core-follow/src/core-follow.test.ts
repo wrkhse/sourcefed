@@ -19,6 +19,7 @@ import {
   BACKOFF_MS,
   closeCoreFollow,
   coreFollowAckCount,
+  CoreFollowBinaryNotConfiguredError,
   coreFollowIdleMs,
   coreFollowRefusalsFor,
   coreFollowRunnerIds,
@@ -647,6 +648,28 @@ describe("core-follow bridge", () => {
       for (const id of ids) {
         clearClosed(id);
       }
+    }
+  });
+
+  test("a_missing_binary_is_a_named_error_not_a_path_lookup", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("no-binary", clock);
+    const savedBinary = process.env.SOURCEFED_CORE_FOLLOW_BIN;
+    delete process.env.SOURCEFED_CORE_FOLLOW_BIN;
+
+    try {
+      await assert.rejects(
+        pollCoreFollow(h.context, h.deps),
+        (error) =>
+          error instanceof CoreFollowBinaryNotConfiguredError &&
+          error.name === "core-follow-binary-not-configured",
+      );
+      assert.equal(h.calls.length, 0);
+      assert.equal(coreFollowRunnerIds().includes(h.context.monitorId), false);
+    } finally {
+      if (savedBinary === undefined)
+        delete process.env.SOURCEFED_CORE_FOLLOW_BIN;
+      else process.env.SOURCEFED_CORE_FOLLOW_BIN = savedBinary;
     }
   });
 });
