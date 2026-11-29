@@ -122,7 +122,7 @@ function recordOverflow(
   const id = `${lost.monitorID}:overflow`;
   const existing = events.find(
     (event) =>
-      event.id === id &&
+      event.monitorID === lost.monitorID &&
       sameTarget(event.target, lost.target) &&
       event.synthetic === true &&
       event.event.kind === "overflow" &&

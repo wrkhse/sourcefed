@@ -407,6 +407,26 @@ describe("core-follow ack through the daemon", () => {
       assert(synthetic);
       assert.notEqual(synthetic.id, queuedReal.id);
 
+      for (const id of ["four", "five"]) {
+        const tick: MonitorEvent = {
+          source: monitor.source,
+          kind: "timer.fired",
+          id,
+          at: FIXED_AT,
+          summary: `tick ${id}`,
+          actionable: true,
+        };
+        await queue.enqueue({ monitor, event: tick });
+      }
+
+      const repeatedEntries = await queue.read(monitor.target);
+      const repeated = repeatedEntries.find(
+        (entry) => entry.synthetic === true,
+      );
+      assert(repeated);
+      assert.equal(repeated.id, synthetic.id);
+      assert.equal(repeated.event.subject?.dropped, 3);
+
       child.line(real);
       await daemon.acknowledgeEvents(monitor.target, [queuedReal.id]);
       await flushAckWrites();

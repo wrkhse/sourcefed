@@ -318,10 +318,14 @@ child and a fake `session.synthetic`:
 - `a_real_child_event_named_overflow_can_be_acked` asserts a child event
   with the raw id `overflow` is forwarded as `ack overflow` and confirmed.
 - The real queue overflow test gives an `InMemoryMonitorEventQueue` an
-  explicit limit of 2, which triggers the daemon's real `recordOverflow`
-  path. It asserts the synthetic marker is not forwarded to the child, a
-  surviving event is acked normally, and a child event whose kind is
-  `overflow` but whose id is normal is acked normally.
+  explicit limit of 2, which triggers the real `recordOverflow` path. It
+  asserts the synthetic marker is not forwarded to the child and a surviving
+  event is acked normally.
+- `a_real_overflow_event_survives_a_queue_overflow_and_is_acked` queues a
+  real event whose kind and raw id are both `overflow`, triggers a real queue
+  overflow, and asserts that event keeps its payload, stays unflagged, the
+  daemon marker takes a distinct id, and the real event's ack is still
+  forwarded to the child.
 - `an_id_less_child_line_is_refused_by_name` asserts a child line with no id
   and one with an empty id are each rejected by `parseCoreLine` as
   `core-ack-id-missing`, with no delivery and a counted refusal.

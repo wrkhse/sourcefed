@@ -792,6 +792,7 @@ describe("core-follow bridge", () => {
       acknowledgeCoreFollow(h.context.monitorId, [
         "wrong:id",
         h.context.monitorId + ":",
+        h.context.monitorId + ":" + "x".repeat(MAX_ACK_ID_BYTES + 1),
       ]);
       await flushAckWrites();
 
@@ -799,6 +800,7 @@ describe("core-follow bridge", () => {
       assert.deepEqual(coreFollowAckStatus(h.context.monitorId).refused, {
         "core-ack-id-prefix-mismatch": 1,
         "core-ack-id-empty": 1,
+        "core-ack-id-too-long": 1,
       });
 
       acknowledgeCoreFollow(h.context.monitorId, [queued(h, "valid-1")]);
