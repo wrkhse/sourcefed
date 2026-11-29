@@ -561,7 +561,10 @@ describe("core-follow bridge", () => {
 
     try {
       await pollCoreFollow(h.context, h.deps);
-      acknowledgeCoreFollow(id, ids.map((eventID) => queued(h, eventID)));
+      acknowledgeCoreFollow(
+        id,
+        ids.map((eventID) => queued(h, eventID)),
+      );
       await flushAckWrites();
       assert.equal(coreFollowAckStatus(id).evicted, cap);
 
@@ -572,7 +575,10 @@ describe("core-follow bridge", () => {
       acknowledgeCoreFollow(id, [queued(h, ids[0])]);
       await flushAckWrites();
       const fresh = Array.from({ length: cap }, (_, i) => `fresh-${i}`);
-      acknowledgeCoreFollow(id, fresh.map((eventID) => queued(h, eventID)));
+      acknowledgeCoreFollow(
+        id,
+        fresh.map((eventID) => queued(h, eventID)),
+      );
       await flushAckWrites();
       h.child().note(`sourcefed-core: ack ${ids[0]}: 1 event(s) removed\n`);
       assert.equal(coreFollowAckStatus(id).acked - before, 2);
