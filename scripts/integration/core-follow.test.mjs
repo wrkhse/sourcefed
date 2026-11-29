@@ -188,6 +188,21 @@ try {
 
   // Run C: the acknowledged id is consumed, not delivered again.
   const c = await start("core-follow-c");
+  const persistedList = await c.client.request("monitor.list", { target });
+  assert(
+    persistedList.monitors.length > 0,
+    "the core-follow monitor did not persist across daemons",
+  );
+  const persisted = persistedList.monitors.find(
+    (monitor) => monitor.id === created.monitor.id,
+  );
+  if (persisted?.enabled === false) {
+    const restarted = await c.client.request("monitor.start", {
+      target,
+      id: persisted.id,
+    });
+    assert(restarted.ok, "restart the persisted core-follow monitor");
+  }
   const afterAck = [];
   const subC = await c.client.subscribe(target, async (events) => {
     afterAck.push(...events);
@@ -209,7 +224,12 @@ try {
     ),
     `no fresh timer:demo event after the ack (the child is not firing): ` +
       `delivered ids=${JSON.stringify(afterAck.map((entry) => entry.event.id))}; ` +
-      `sourceStatus=${JSON.stringify(ackStatus.monitor.sourceStatus)}`,
+      `sourceStatus=${JSON.stringify(ackStatus.monitor.sourceStatus)}; ` +
+      `persistedMonitor=${JSON.stringify({
+        enabled: persisted?.enabled,
+        lastPolledAt: persisted?.lastPolledAt,
+        describe: persisted?.describe,
+      })}`,
   );
   assertEqual(
     afterAck.some((entry) => entry.event.id === id),
