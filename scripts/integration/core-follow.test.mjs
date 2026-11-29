@@ -171,6 +171,17 @@ try {
     ),
     "no fresh timer:demo event after " + id + " was acked",
   );
+  assert(
+    await waitUntil(async () => {
+      const result = await b.client.request("monitor.status", {
+        target,
+        id: created.monitor.id,
+      });
+      const sourceStatus = result.monitor.sourceStatus;
+      return sourceStatus.acked >= 1 && sourceStatus.pending === 0;
+    }, EVENT_LIMIT_MS),
+    "the fresh delivery was not confirmed before run B stopped",
+  );
   await subB.close();
   await b.client.close();
   await b.daemon.stop();
@@ -183,6 +194,10 @@ try {
   });
   stops.push(() => subC.close());
 
+  const ackStatus = await c.client.request("monitor.status", {
+    target,
+    id: created.monitor.id,
+  });
   assert(
     await waitUntil(
       () =>
@@ -192,7 +207,9 @@ try {
         ),
       EVENT_LIMIT_MS,
     ),
-    "no fresh timer:demo event after the ack (the child is not firing)",
+    `no fresh timer:demo event after the ack (the child is not firing): ` +
+      `delivered ids=${JSON.stringify(afterAck.map((entry) => entry.event.id))}; ` +
+      `sourceStatus=${JSON.stringify(ackStatus.monitor.sourceStatus)}`,
   );
   assertEqual(
     afterAck.some((entry) => entry.event.id === id),
