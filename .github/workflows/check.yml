@@ -161,11 +161,16 @@ jobs:
       - name: Test review bootstrap fail-closed
         shell: bash
         run: bash .github/scripts/test-review-bootstrap.sh
+      - name: Test review input guard
+        shell: bash
+        run: bash .github/scripts/test-review-input-guard.sh
 
   review:
     needs: [check, pi-integration, timer-integration, format]
-    # Pull requests from forks get no secrets, so they cannot be reviewed here.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # Fork PRs fail the required context by name in the guard, before any
+    # secret is read; there is no skipped job. See CONTRIBUTING.md for the
+    # manual review path.
+    if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -189,6 +194,14 @@ jobs:
       pull-requests: write
       issues: write
     steps:
+      # One checkout with full history: the pinned scripts come from the base
+      # commit, and every review step runs from this tree.
+      # It runs first so the guard script is in the workspace before the guard.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       # One read of the head's check-runs, no polling. A core gate that is
       # already failed or cancelled cannot be made green by this review; its
       # own required check still blocks the merge. Only each name's newest
@@ -219,17 +232,13 @@ jobs:
             echo "::error::Core gate failed or was cancelled at $HEAD_SHA: $failed"
             exit 1
           fi
-
-      # One checkout with full history: the pinned scripts come from the base
-      # commit, and every review step runs from this tree.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       # A PR must not supply the scripts that judge it. Unchanged scripts and
       # the prompt come from the base SHA; a base-absent new file comes from
       # HEAD only after a git cat-file check, so a later PR cannot replace a
       # based script through an unguarded restore.
+      # The guard is fail-closed: a dependency cancelled on the same SHA leaves
+      # this required context red until the replacement run's review supersedes it.
+      # Recovery is to re-run the whole Check workflow.
       - name: Pin review scripts to the base commit
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -242,10 +251,11 @@ jobs:
           rm -rf -- .github/scripts
           git checkout "$BASE_SHA" -- .github/scripts
           # Only these allowlisted files may be restored from HEAD, and only
-          # when the PR adds them. check-review-output.sh is new in this PR;
-          # the others already exist in base. The loop below names an
-          # error for an allowlisted file absent from base and not added.
+          # when the PR adds them. check-review-output.sh and
+          # guard-review-inputs.sh are new in this PR; the others already exist in base.
+          # The loop below names an error for an allowlisted file absent from base and not added.
           for f in \
+            .github/scripts/guard-review-inputs.sh \
             .github/scripts/carry-forward.sh \
             .github/scripts/pr-body-hash.sh \
             .github/scripts/review-prompt.txt \
@@ -265,6 +275,17 @@ jobs:
             fi
           done
           git status --short -- .github/scripts
+      - name: Require successful dependencies
+        id: guard
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: bash .github/scripts/guard-review-inputs.sh
       - name: Fetch PR metadata
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -390,7 +411,7 @@ jobs:
       - name: Review (fallback)
         id: review_fallback
         if: >-
-          always() && steps.core_checks.outcome == 'success' &&
+          always() && steps.guard.outputs.allowed == 'true' && steps.core_checks.outcome == 'success' &&
           steps.carry_forward.outputs.carried != 'true' &&
           (steps.review_primary.outcome != 'success' ||
            steps.review_primary.outputs.failed == 'true')
@@ -418,7 +439,7 @@ jobs:
       - name: Post review
         id: post_review
         if: >-
-          always() && steps.core_checks.outcome == 'success' &&
+          always() && steps.guard.outputs.allowed == 'true' && steps.core_checks.outcome == 'success' &&
           steps.carry_forward.outputs.carried != 'true' &&
           ((steps.review_primary.outcome == 'success' &&
             steps.review_primary.outputs.failed == 'false') ||
@@ -438,7 +459,7 @@ jobs:
         run: bash .github/scripts/post-review.sh
       - name: Enforce review verdict
         if: >-
-          always() && steps.core_checks.outcome == 'success' &&
+          always() && steps.guard.outputs.allowed == 'true' && steps.core_checks.outcome == 'success' &&
           (steps.carry_forward.outputs.carried == 'true' ||
            steps.post_review.outcome == 'success')
         env:
@@ -450,7 +471,7 @@ jobs:
         run: bash .github/scripts/enforce-review-verdict.sh
       - name: Require a fresh posted review
         if: >-
-          always() && steps.core_checks.outcome == 'success' &&
+          always() && steps.guard.outputs.allowed == 'true' && steps.core_checks.outcome == 'success' &&
           steps.carry_forward.outputs.carried != 'true' &&
           steps.post_review.outcome != 'success'
         shell: bash
