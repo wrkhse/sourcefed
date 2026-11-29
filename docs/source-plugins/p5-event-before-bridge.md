@@ -167,12 +167,12 @@ Both monitor ids and raw ids may contain `:`, so the boundary is an exact
 one-prefix removal, not a split. The bridge refuses an id with a named reason
 when the exact prefix is absent, when the raw remainder is empty, or when it
 exceeds `MAX_ACK_ID_BYTES = 256`. The daemon filters its synthetic `overflow`
-event before it forwards acks, so that event leaves the queue and is never
-written to the child. It identifies the marker by the exact synthetic triple:
-kind `overflow`, queued id `<monitorID>:overflow` and inner id `overflow`,
-never by kind alone. A real source event whose kind is `overflow` is still
-acked, as is a real child event with the raw id `overflow`. A child line with no id or an empty id is a protocol violation,
-because the Rust `Event` requires a non-empty id of 1 to 256 bytes;
+marker before it forwards acks. The queue flags the marker
+`synthetic: true` when it records it, and the daemon filters acks on that flag
+alone, so the marker leaves the queue and is never written to the child. A real
+source or child event with kind `overflow`, even with the raw id `overflow`, is
+still forwarded and acked. A child line with no id or an empty id is a protocol
+violation, because the Rust `Event` requires a non-empty id of 1 to 256 bytes;
 `parseCoreLine` rejects it as `core-ack-id-missing` with no delivery.
 
 The bridge checks the job against the same 128-byte cap at
@@ -313,8 +313,8 @@ child and a fake `session.synthetic`:
   `{ acked: 0, pending: 1, refused: {}, evicted: 0 }` and then
   `{ acked: 1, pending: 0, refused: {}, evicted: 0 }`.
 - `a_synthetic_overflow_ack_is_never_forwarded_to_the_child` asserts the
-  daemon removes its synthetic `overflow` event from the queue by its exact
-  synthetic triple, writes no ack line for it and records no refusal.
+  daemon removes its synthetic `overflow` event from the queue by its
+  `synthetic` flag, writes no ack line for it and records no refusal.
 - `a_real_child_event_named_overflow_can_be_acked` asserts a child event
   with the raw id `overflow` is forwarded as `ack overflow` and confirmed.
 - The real queue overflow test gives an `InMemoryMonitorEventQueue` an
@@ -338,6 +338,11 @@ child and a fake `session.synthetic`:
   and `evicted` move as described, that the pending ledger evicts its oldest
   entry at `MAX_ACKED_IDS`, and that `acked`, `evicted` and each refused
   value stop at `MAX_ACK_STATUS_COUNT`.
+- `a_real_child_event_with_kind_and_id_overflow_is_still_acked` asserts a real
+  child event with kind `overflow` and raw id `overflow` is forwarded and acked.
+- `an_ack_ledger_is_bounded_at_the_rust_pending_cap` also asserts a
+  confirmation for an evicted id increments `acked` to 1, while `pending`
+  stays at `MAX_ACKED_IDS` and `evicted` is 1.
 
 `scripts/integration/core-follow.test.mjs` runs the real built
 `sourcefed-core` binary under the bridge with the existing fake tack socket.
@@ -354,9 +359,19 @@ denied, nextest, doc tests and the docs build on the final tree; mutation
 testing covers the changed Rust files. Real Unix sockets in the existing
 framed-client harness provide the daemon boundary. The Check workflow runs
 `npm run check`, the format gate and the TypeScript integration tests,
-including the real-binary boundary test. Demo A in [chauffeur#92][issue] is the
+including the real-binary boundary test. That test keeps main's auto-ack path
+and drain assertion. Its strict persisted-monitor Run C proves a fresh event is
+delivered, enqueued and acked once after a daemon restart, with exact
+`sourceStatus`. Demo A in [chauffeur#92][issue] is the
 joint proof: a real Timer event crosses this bridge into a real OpenCode
 session.
+
+## Cutover prerequisites
+
+No silent drop path reaches users at cutover: each drop has a named reason, a
+saturating `sourceStatus` count and a bounded log line. Issue [#174][drops]
+tracks it. The queue's dedupe of reprinted ids is correct behaviour and still
+gets a visible reason.
 
 ## Decided
 
@@ -380,3 +395,4 @@ P5 leaves no open question: `core-follow` is a provider package in
 [issue]: https://github.com/wrkhse/chauffeur/issues/92
 [p3]: p3-framed-client.md
 [rfc]: https://github.com/wrkhse/sourcefed/issues/56
+[drops]: https://github.com/wrkhse/sourcefed/issues/174

@@ -279,15 +279,10 @@ export class SourcefedDaemon {
     await this.queue.acknowledge(target, eventIDs);
 
     const ackedByMonitor = new Map<string, string[]>();
-    // recordOverflow's synthetic marker is daemon-side, not a source event kind:
+    // The flag marks the daemon's own overflow marker from recordOverflow:
     // it leaves the queue but is never forwarded as an ack.
     for (const event of acked) {
-      if (
-        event.event.kind === "overflow" &&
-        event.id === `${event.monitorID}:overflow` &&
-        event.event.id === "overflow"
-      )
-        continue;
+      if (event.synthetic) continue;
       const ids = ackedByMonitor.get(event.monitorID) ?? [];
       ids.push(event.id);
       ackedByMonitor.set(event.monitorID, ids);

@@ -122,6 +122,8 @@ type Runner = {
   exited: boolean;
   acked: Set<string>;
   ackOrder: string[];
+  evictedIDs: Set<string>;
+  evictedOrder: string[];
   ackConfirmed: number;
   ackRefused: Map<string, number>;
   ackEvicted: number;
@@ -273,6 +275,12 @@ function writeAck(runner: Runner, id: string): void {
           const oldest = runner.ackOrder.shift();
           if (oldest !== undefined) {
             runner.acked.delete(oldest);
+            runner.evictedIDs.add(oldest);
+            runner.evictedOrder.push(oldest);
+            while (runner.evictedOrder.length > MAX_ACKED_IDS) {
+              const evicted = runner.evictedOrder.shift();
+              if (evicted !== undefined) runner.evictedIDs.delete(evicted);
+            }
             runner.ackEvicted = saturatingAckCount(runner.ackEvicted);
           }
         }
@@ -398,8 +406,11 @@ function appendStderr(runner: Runner, chunk: string | Buffer): void {
     if (!match) continue;
     const id = match[1];
     const removed = Number(match[2]);
-    // A confirmation for an id we never acked has nothing to release.
-    if (!runner.acked.delete(id)) continue;
+    // A confirmation releases a pending or recently evicted id. Both deletes
+    // run so a second confirmation cannot count the same id twice.
+    const wasAcked = runner.acked.delete(id);
+    const wasEvicted = runner.evictedIDs.delete(id);
+    if (!wasAcked && !wasEvicted) continue;
     if (removed > 0)
       runner.ackConfirmed = saturatingAckCount(runner.ackConfirmed);
     const at = runner.ackOrder.indexOf(id);
@@ -562,6 +573,8 @@ function createRunner(
     unregisterClose: () => {},
     acked: new Set<string>(),
     ackOrder: [],
+    evictedIDs: new Set<string>(),
+    evictedOrder: [],
     ackConfirmed: 0,
     ackRefused: new Map<string, number>(),
     ackEvicted: 0,

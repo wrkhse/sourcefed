@@ -532,6 +532,14 @@ describe("core-follow bridge", () => {
       );
       assert.equal(coreFollowAckStatus(h.context.monitorId).evicted, 1);
 
+      h.child().note(`sourcefed-core: ack ${ids[0]}: 1 event(s) removed\n`);
+      assert.deepEqual(coreFollowAckStatus(h.context.monitorId), {
+        acked: 1,
+        pending: MAX_ACKED_IDS,
+        refused: {},
+        evicted: 1,
+      });
+
       // The oldest id fell off the bounded ledger, so its replay is delivered.
       h.child().line({ id: ids[0], kind: "timer.fired" });
       const replayed = await pollCoreFollow(h.context, h.deps);

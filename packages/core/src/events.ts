@@ -137,6 +137,7 @@ function recordOverflow(
   };
   if (existing) {
     existing.event = event;
+    existing.synthetic = true;
     return;
   }
   events.push({
@@ -145,6 +146,7 @@ function recordOverflow(
     target: lost.target,
     event,
     queuedAt: at,
+    synthetic: true,
   });
 }
 

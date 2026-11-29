@@ -13,6 +13,7 @@ import {
 } from "./harness.mjs";
 
 const EVENT_LIMIT_MS = 25_000;
+const ACK_WAIT_MS = 10_000;
 // Lets a refused create settle before checking for a child connection.
 const ACK_SETTLE_MS = 1_000;
 
@@ -130,21 +131,17 @@ try {
   await a.client.close();
   await a.daemon.stop();
 
-  // Run B: the replay is delivered without auto-ack, and the daemon acknowledges it explicitly.
+  // Run B: the unacked id replays and the default subscription acknowledges it.
   const b = await start("core-follow-b");
   const replayed = [];
   let replay;
   const replayEvent = new Promise((resolve) => {
     replay = resolve;
   });
-  const subB = await b.client.subscribe(
-    target,
-    async (events) => {
-      replayed.push(...events);
-      if (replayed.some((entry) => entry.event.id === id)) replay();
-    },
-    { acknowledge: false },
-  );
+  const subB = await b.client.subscribe(target, async (events) => {
+    replayed.push(...events);
+    if (replayed.some((entry) => entry.event.id === id)) replay();
+  });
   stops.push(() => subB.close());
 
   assert(
@@ -156,7 +153,13 @@ try {
     "timer.fired",
     "the replay is the same firing",
   );
-  const replayedQueuedID = replayed.find((entry) => entry.event.id === id).id;
+  assert(
+    await waitUntil(async () => {
+      const listed = await b.client.request("monitor.events", { target });
+      return !listed.events.some((entry) => entry.event.id === id);
+    }, ACK_WAIT_MS),
+    "ack did not drain " + id + " from the queue",
+  );
   assert(
     await waitUntil(async () => {
       const listed = await b.client.request("monitor.events", { target });
@@ -167,16 +170,46 @@ try {
     }, EVENT_LIMIT_MS),
     "no fresh timer:demo event after " + id + " was acked",
   );
-  const acked = await b.client.request("monitor.ack", {
-    target,
-    eventIDs: [replayedQueuedID],
+
+  const proofTarget = { kind: "program", id: "cf-ack-proof" };
+  const createdProof = await b.client.request("monitor.create", {
+    target: proofTarget,
+    name: "core follow ack proof",
+    sourceType: "core-follow",
+    job: "proof-demo",
+    every: "1",
   });
-  assert(acked.ok, "ack the replayed id");
+  assert(createdProof.ok, "create ack proof monitor: " + createdProof.error);
+
+  const proofEvents = [];
+  let firstProof;
+  const firstProofEvent = new Promise((resolve) => {
+    firstProof = resolve;
+  });
+  const subProof = await b.client.subscribe(
+    proofTarget,
+    async (events) => {
+      proofEvents.push(...events);
+      if (proofEvents.length > 0) firstProof();
+    },
+    { acknowledge: false },
+  );
+  stops.push(() => subProof.close());
+
+  assert(
+    await within(firstProofEvent, EVENT_LIMIT_MS),
+    "no proof event within " + EVENT_LIMIT_MS + " ms",
+  );
+  const acked = await b.client.request("monitor.ack", {
+    target: proofTarget,
+    eventIDs: [proofEvents[0].id],
+  });
+  assert(acked.ok, "ack the queued proof id");
   assert(
     await waitUntil(async () => {
       const result = await b.client.request("monitor.status", {
-        target,
-        id: created.monitor.id,
+        target: proofTarget,
+        id: createdProof.monitor.id,
       });
       return (
         JSON.stringify(result.monitor.sourceStatus) ===
@@ -185,22 +218,34 @@ try {
     }, EVENT_LIMIT_MS),
     "ack was not confirmed by the child",
   );
-  await sleep(2_000);
-  assertEqual(
-    replayed.filter((entry) => entry.event.id === id).length,
-    1,
-    "the acked id replayed within the run",
-  );
+  await subProof.close();
   await subB.close();
   await b.client.close();
   await b.daemon.stop();
 
   // Run C: the acknowledged id is consumed, not delivered again.
   const c = await start("core-follow-c");
+  const listedPersisted = await c.client.request("monitor.list", { target });
+  const persisted = listedPersisted.monitors.find(
+    (monitor) => monitor.id === created.monitor.id,
+  );
+  assert(persisted, "the persisted core-follow monitor is listed for target");
+  if (persisted.enabled === false) {
+    const restarted = await c.client.request("monitor.start", {
+      target,
+      id: created.monitor.id,
+    });
+    assert(restarted.ok, "restart the persisted monitor: " + restarted.error);
+  }
+
   const afterAck = [];
-  const subC = await c.client.subscribe(target, async (events) => {
-    afterAck.push(...events);
-  });
+  const subC = await c.client.subscribe(
+    target,
+    async (events) => {
+      afterAck.push(...events);
+    },
+    { acknowledge: false },
+  );
   stops.push(() => subC.close());
 
   assert(
@@ -213,12 +258,45 @@ try {
       EVENT_LIMIT_MS,
     ),
     `no fresh timer:demo event after the ack (the child is not firing): ` +
+      `delivered=${JSON.stringify(afterAck.map((entry) => entry.event.id))} ` +
+      `persisted=${JSON.stringify({
+        enabled: persisted.enabled,
+        lastPolledAt: persisted.lastPolledAt,
+      })} ` +
       `daemonLog=${JSON.stringify(c.logs())}`,
   );
   assertEqual(
     afterAck.some((entry) => entry.event.id === id),
     false,
     "acked " + id + " was delivered again after a restart",
+  );
+
+  const fresh = afterAck.find(
+    (entry) =>
+      entry.event.id !== id && entry.event.id.startsWith("timer:demo:"),
+  );
+  const queued = (await c.client.request("monitor.events", { target })).events;
+  assert(
+    queued.some((entry) => entry.id === fresh.id),
+    "the fresh event is enqueued for the target",
+  );
+  const restartedAck = await c.client.request("monitor.ack", {
+    target,
+    eventIDs: [fresh.id],
+  });
+  assert(restartedAck.ok, "ack the fresh queued id: " + restartedAck.error);
+  assert(
+    await waitUntil(async () => {
+      const result = await c.client.request("monitor.status", {
+        target,
+        id: created.monitor.id,
+      });
+      return (
+        JSON.stringify(result.monitor.sourceStatus) ===
+        JSON.stringify({ acked: 1, pending: 0, refused: {}, evicted: 0 })
+      );
+    }, EVENT_LIMIT_MS),
+    "restarted ack was not confirmed by the child",
   );
   assertEqual(
     (await c.client.request("daemon.health")).ok,
