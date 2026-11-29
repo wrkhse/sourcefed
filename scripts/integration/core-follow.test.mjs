@@ -218,6 +218,11 @@ try {
     }, EVENT_LIMIT_MS),
     "ack was not confirmed by the child",
   );
+  const removedProof = await b.client.request("monitor.remove", {
+    target: proofTarget,
+    id: createdProof.monitor.id,
+  });
+  assert(removedProof.ok, "remove the ack proof monitor");
   await subProof.close();
   await subB.close();
   await b.client.close();
