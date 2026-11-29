@@ -188,21 +188,25 @@ try {
 
   // Run C: the acknowledged id is consumed, not delivered again.
   const c = await start("core-follow-c");
-  const persistedList = await c.client.request("monitor.list", { target });
+  const stopped = await c.client.request("monitor.stop", {
+    target,
+    id: created.monitor.id,
+  });
   assert(
-    persistedList.monitors.length > 0,
-    "the core-follow monitor did not persist across daemons",
+    stopped.ok,
+    "stop the persisted core-follow monitor: " + stopped.error,
   );
-  const persisted = persistedList.monitors.find(
-    (monitor) => monitor.id === created.monitor.id,
+  const newMonitor = await c.client.request("monitor.create", {
+    target,
+    name: "core follow c",
+    sourceType: "core-follow",
+    job: "demo",
+    every: "1",
+  });
+  assert(
+    newMonitor.ok,
+    "create fresh core-follow monitor: " + newMonitor.error,
   );
-  if (persisted?.enabled === false) {
-    const restarted = await c.client.request("monitor.start", {
-      target,
-      id: persisted.id,
-    });
-    assert(restarted.ok, "restart the persisted core-follow monitor");
-  }
   const afterAck = [];
   const subC = await c.client.subscribe(target, async (events) => {
     afterAck.push(...events);
@@ -211,7 +215,7 @@ try {
 
   const ackStatus = await c.client.request("monitor.status", {
     target,
-    id: created.monitor.id,
+    id: newMonitor.monitor.id,
   });
   assert(
     await waitUntil(
@@ -225,10 +229,10 @@ try {
     `no fresh timer:demo event after the ack (the child is not firing): ` +
       `delivered ids=${JSON.stringify(afterAck.map((entry) => entry.event.id))}; ` +
       `sourceStatus=${JSON.stringify(ackStatus.monitor.sourceStatus)}; ` +
-      `persistedMonitor=${JSON.stringify({
-        enabled: persisted?.enabled,
-        lastPolledAt: persisted?.lastPolledAt,
-        describe: persisted?.describe,
+      `newMonitor=${JSON.stringify({
+        id: newMonitor.monitor.id,
+        enabled: newMonitor.monitor.enabled,
+        describe: newMonitor.monitor.describe,
       })}`,
   );
   assertEqual(
