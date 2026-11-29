@@ -71,6 +71,12 @@ export function clearCloseHandlers(): void {
 
 const CLOSED_MONITORS = Symbol.for("sourcefed.core.closed-monitors");
 
+export const MAX_CLOSED_MONITORS = 4096;
+
+// Long-removed ids are evicted oldest first so the cap keeps memory bounded;
+// the marker only has to cover ticks in flight around stop/remove.
+const closedOrder: string[] = [];
+
 function closedMonitorRegistry(): Set<string> {
   const store = globalThis as unknown as Record<symbol, unknown>;
   let closed = store[CLOSED_MONITORS];
@@ -82,15 +88,29 @@ function closedMonitorRegistry(): Set<string> {
 }
 
 export function markClosed(monitorID: string): void {
+  const existing = closedOrder.indexOf(monitorID);
+  if (existing !== -1) closedOrder.splice(existing, 1);
   closedMonitorRegistry().add(monitorID);
+  closedOrder.push(monitorID);
+  while (closedMonitorRegistry().size > MAX_CLOSED_MONITORS) {
+    const oldest = closedOrder.shift();
+    if (oldest === undefined) break;
+    closedMonitorRegistry().delete(oldest);
+  }
 }
 
 export function clearClosed(monitorID: string): void {
   closedMonitorRegistry().delete(monitorID);
+  const existing = closedOrder.indexOf(monitorID);
+  if (existing !== -1) closedOrder.splice(existing, 1);
 }
 
 export function isClosed(monitorID: string): boolean {
   return closedMonitorRegistry().has(monitorID);
+}
+
+export function closedMonitorCount(): number {
+  return closedMonitorRegistry().size;
 }
 
 export async function closeMonitor(monitorID: string): Promise<void> {

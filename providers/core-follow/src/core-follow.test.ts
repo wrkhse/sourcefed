@@ -3,7 +3,12 @@ import type { SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
 import {
+  clearClosed,
+  closedMonitorCount,
   closeMonitor,
+  isClosed,
+  markClosed,
+  MAX_CLOSED_MONITORS,
   type MonitorEvent,
   type SourcePollResult,
 } from "@sourcefed/core";
@@ -620,6 +625,28 @@ describe("core-follow bridge", () => {
       assert.equal(coreFollowAckCount(h.context.monitorId), 0);
     } finally {
       await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("the_closed_monitor_ledger_is_bounded", () => {
+    const existing = closedMonitorCount();
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_CLOSED_MONITORS + 1 + existing; i += 1) {
+      ids[i] = `bounded-${i}`;
+    }
+
+    try {
+      for (const id of ids) {
+        markClosed(id);
+      }
+
+      assert.equal(closedMonitorCount(), MAX_CLOSED_MONITORS);
+      assert.equal(isClosed(ids[0]), false);
+      assert.equal(isClosed(ids[MAX_CLOSED_MONITORS]), true);
+    } finally {
+      for (const id of ids) {
+        clearClosed(id);
+      }
     }
   });
 });
