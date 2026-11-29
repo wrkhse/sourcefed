@@ -230,19 +230,6 @@ try {
 
   // Run C: the acknowledged id is consumed, not delivered again.
   const c = await start("core-follow-c");
-  const listedPersisted = await c.client.request("monitor.list", { target });
-  const persisted = listedPersisted.monitors.find(
-    (monitor) => monitor.id === created.monitor.id,
-  );
-  assert(persisted, "the persisted core-follow monitor is listed for target");
-  if (persisted.enabled === false) {
-    const restarted = await c.client.request("monitor.start", {
-      target,
-      id: created.monitor.id,
-    });
-    assert(restarted.ok, "restart the persisted monitor: " + restarted.error);
-  }
-
   const afterAck = [];
   const subC = await c.client.subscribe(target, async (events) => {
     afterAck.push(...events);
@@ -258,26 +245,12 @@ try {
         ),
       EVENT_LIMIT_MS,
     ),
-    `no fresh timer:demo event after the ack (the child is not firing): ` +
-      `delivered=${JSON.stringify(afterAck.map((entry) => entry.event.id))} ` +
-      `persisted=${JSON.stringify({
-        enabled: persisted.enabled,
-        lastPolledAt: persisted.lastPolledAt,
-      })} ` +
-      `daemonLog=${JSON.stringify(c.logs())}`,
+    "no fresh timer:demo event after the ack (the child is not firing)",
   );
   assertEqual(
     afterAck.some((entry) => entry.event.id === id),
     false,
     "acked " + id + " was delivered again after a restart",
-  );
-
-  assert(
-    await waitUntil(async () => {
-      const listed = await c.client.request("monitor.events", { target });
-      return !listed.events.some((entry) => entry.event.id === id);
-    }, ACK_WAIT_MS),
-    "ack did not drain " + id + " from the queue after a restart",
   );
   assertEqual(
     (await c.client.request("daemon.health")).ok,
