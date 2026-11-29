@@ -2,6 +2,7 @@ name: Check
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 jobs:
@@ -167,9 +168,9 @@ jobs:
 
   review:
     needs: [check, pi-integration, timer-integration, format]
-    # Fork PRs fail the required context by name in the guard, before any
-    # secret is read; there is no skipped job. See CONTRIBUTING.md for the
-    # manual review path.
+    # On pull_request events, fork PRs fail the required context by name in
+    # the guard, before any secret is read; no review job is skipped. See
+    # CONTRIBUTING.md for the manual review path.
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30

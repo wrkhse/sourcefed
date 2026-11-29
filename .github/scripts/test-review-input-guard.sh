@@ -132,6 +132,33 @@ if [ -s "$tmp/gh.calls" ]; then
 fi
 printf 'ok: an unset HEAD_REPO is blocked by name with no gh call\n'
 
+# 5. A fork with a red need is still blocked by name first: the dependency
+# is never reported, so the output must not contain that word at all.
+rc=0
+invoke someone/sourcefed "$format_red" || rc=$?
+if [ "$rc" -ne 1 ]; then
+  printf 'FAIL: fork-with-red-needs case exited %s, expected exactly 1\n' "$rc" >&2
+  exit 1
+fi
+if ! has_line "$tmp/out" \
+  '::error::review blocked: pull request from a fork; no secrets for the reviewer'; then
+  printf 'FAIL: fork-with-red-needs case did not emit the exact fork error line\n' >&2
+  exit 1
+fi
+if ! has_line "$tmp/out" 'allowed=false'; then
+  printf 'FAIL: fork-with-red-needs case did not write allowed=false\n' >&2
+  exit 1
+fi
+if [ -s "$tmp/gh.calls" ]; then
+  printf 'FAIL: fork-with-red-needs case called gh; no secret or comment may be used\n' >&2
+  exit 1
+fi
+if grep -qF 'dependency' "$tmp/out"; then
+  printf 'FAIL: fork-with-red-needs case reported a dependency before blocking\n' >&2
+  exit 1
+fi
+printf 'ok: a fork with red needs is blocked by name before needs are reported\n'
+
 # The review job lives in exactly one workflow; discover it rather than
 # naming a file. A missing or duplicated review job fails closed.
 workflows=()
@@ -231,10 +258,10 @@ bad_steps=$(awk -v needle="$gate" '
   }
   /^      - / {
     flush()
-    name = ""
+    name = $0
+    sub(/^      - /, "", name)
     if_text = ""
     in_if = 0
-    if ($0 ~ /^      - name: /) { name = $0; sub(/^      - name: /, "", name) }
     next
   }
   in_if && /^          / { if_text = if_text "\n" $0; next }
