@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import type { SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
-import type { MonitorEvent, SourcePollResult } from "@sourcefed/core";
+import {
+  closeMonitor,
+  type MonitorEvent,
+  type SourcePollResult,
+} from "@sourcefed/core";
 import type { SourceContext } from "@sourcefed/sdk";
 import { coreFollowSource } from "./monitor.ts";
 import {
@@ -566,5 +570,56 @@ describe("core-follow bridge", () => {
       coreFollowSource.build({ job: "y".repeat(129) }, () => new Date()),
       { error: "core-follow-job-too-long" },
     );
+  });
+
+  test("a_monitor_stopped_before_its_first_tick_never_spawns", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("early-stop", clock);
+
+    try {
+      await closeMonitor(h.context.monitorId);
+
+      const result = await pollCoreFollow(h.context, h.deps);
+      assert.equal("deferred" in result, true);
+      assert.equal(h.calls.length, 0);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("an_old_confirmation_does_not_release_a_re_acknowledged_id", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("reconfirm", clock);
+    const line = { id: "reconfirm-1", kind: "timer.fired" };
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+
+      h.child().line(line);
+      const delivered = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(
+        eventsOf(delivered).map((event) => event.id),
+        [line.id],
+      );
+
+      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      await flushAckWrites();
+      assert.equal(coreFollowAckCount(h.context.monitorId), 1);
+
+      h.child().note("sourcefed-core: ack reconfirm-1: 1 event(s) removed\n");
+      assert.equal(coreFollowAckCount(h.context.monitorId), 0);
+
+      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      await flushAckWrites();
+      assert.equal(coreFollowAckCount(h.context.monitorId), 1);
+
+      h.child().note("sourcefed-core: some other line\n");
+      assert.equal(coreFollowAckCount(h.context.monitorId), 1);
+
+      h.child().note("sourcefed-core: ack reconfirm-1: 1 event(s) removed\n");
+      assert.equal(coreFollowAckCount(h.context.monitorId), 0);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
   });
 });

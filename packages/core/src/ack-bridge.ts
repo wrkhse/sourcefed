@@ -61,9 +61,39 @@ export function registerCloseHandler(
 }
 
 export async function notifyClose(monitorID: string): Promise<void> {
-  await closeHandlerRegistry().get(monitorID)?.();
+  const handler = closeHandlerRegistry().get(monitorID);
+  await Promise.all([handler].filter(Boolean).map((fn) => fn!()));
 }
 
 export function clearCloseHandlers(): void {
   closeHandlerRegistry().clear();
+}
+
+const CLOSED_MONITORS = Symbol.for("sourcefed.core.closed-monitors");
+
+function closedMonitorRegistry(): Set<string> {
+  const store = globalThis as unknown as Record<symbol, unknown>;
+  let closed = store[CLOSED_MONITORS];
+  if (!closed) {
+    closed = new Set<string>();
+    store[CLOSED_MONITORS] = closed;
+  }
+  return closed as Set<string>;
+}
+
+export function markClosed(monitorID: string): void {
+  closedMonitorRegistry().add(monitorID);
+}
+
+export function clearClosed(monitorID: string): void {
+  closedMonitorRegistry().delete(monitorID);
+}
+
+export function isClosed(monitorID: string): boolean {
+  return closedMonitorRegistry().has(monitorID);
+}
+
+export async function closeMonitor(monitorID: string): Promise<void> {
+  markClosed(monitorID);
+  await notifyClose(monitorID);
 }

@@ -104,7 +104,11 @@ test("monitor stop and daemon stop reap the detached core-follow child", async (
 
     const stopped = await daemon.stopMonitor(target, monitorID);
     assert.ok(stopped.ok, "monitor stop succeeded");
-    assert.equal(await marker(exitFile, "exited"), "exited");
+    assert.equal(
+      await readFile(exitFile, "utf8"),
+      "exited",
+      "the child has exited when stopMonitor resolves",
+    );
 
     await rm(pidFile, { force: true });
     await rm(exitFile, { force: true });
@@ -122,7 +126,7 @@ test("monitor stop and daemon stop reap the detached core-follow child", async (
 
     await marker(pidFile);
     await daemon.stop();
-    assert.equal(await marker(exitFile, "exited"), "exited");
+    assert.equal(await readFile(exitFile, "utf8"), "exited");
   } finally {
     await daemon?.stop().catch(() => {});
     restoreEnv(saved);

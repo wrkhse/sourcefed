@@ -3,7 +3,8 @@ import {
   JsonMonitorStore,
   MonitorRuntime,
   notifyAck,
-  notifyClose,
+  closeMonitor,
+  clearClosed,
   type MonitorEventQueue,
   type MonitorRecord,
   type MonitorStore,
@@ -115,7 +116,7 @@ export class SourcefedDaemon {
       const settled = await this.runtime.stop();
 
       const monitors = await this.service.list();
-      for (const monitor of monitors) await notifyClose(monitor.id);
+      for (const monitor of monitors) await closeMonitor(monitor.id);
 
       if (!settled) {
         console.warn(
@@ -165,6 +166,7 @@ export class SourcefedDaemon {
       pollIntervalSec:
         input.pollIntervalSec ?? definition.defaultPollIntervalSec ?? 60,
     });
+    clearClosed(result.monitor.id);
     return {
       ok: true,
       created: result.created,
@@ -216,7 +218,7 @@ export class SourcefedDaemon {
       };
     const stopped = await this.service.stop(id);
     if ("error" in stopped) return { ok: false, error: stopped.error };
-    await notifyClose(id);
+    await closeMonitor(id);
     await this.purgeMonitorEvents(monitor.target, id);
     // With nothing queued the purge drops nothing, so an ended record would outlive its stop.
     await this.removeDrainedEnded(monitor.target);
@@ -232,6 +234,7 @@ export class SourcefedDaemon {
       };
     const started = await this.service.start(id);
     if ("error" in started) return { ok: false, error: started.error };
+    clearClosed(id);
     return { ok: true, monitor: monitorView(started) };
   }
 
@@ -246,7 +249,7 @@ export class SourcefedDaemon {
         error: `monitor ${id} was not found for this target`,
       };
     await this.service.remove(id);
-    await notifyClose(id);
+    await closeMonitor(id);
     await this.purgeMonitorEvents(monitor.target, id);
     const key = targetKey(monitor.target);
     const ledger = this.admitted.get(key);

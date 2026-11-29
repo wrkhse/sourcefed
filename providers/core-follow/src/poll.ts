@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import {
+  isClosed,
+  markClosed,
   registerAckHandler,
   registerCloseHandler,
   toMonitorEvent,
@@ -62,6 +64,7 @@ type Runner = {
   child: FollowChild;
   buffer: string;
   stderr: string;
+  stderrPending: string;
   linesSeen: number;
   healthy: boolean;
   restartLimited: boolean;
@@ -86,32 +89,6 @@ const RUNNERS = Symbol.for("sourcefed.core-follow.runners");
 // detail(source) cannot see monitorId, so the LABEL is shared by monitors with
 // identical job+every; state and respawn stay per monitorId.
 const sourceIndex = new Map<string, Set<string>>();
-
-const MAX_CLOSED_MONITORS = 4096;
-const CLOSED_MARKER_MS = 5000;
-const closedMonitors = new Map<string, number>();
-
-// The marker must outlive an in-flight poll tick but not a later restart, so
-// it expires after a few seconds; the bounded map keeps that short-lived
-// memory from growing without limit.
-function markClosed(monitorId: string): void {
-  closedMonitors.delete(monitorId);
-  closedMonitors.set(monitorId, Date.now());
-  while (closedMonitors.size > MAX_CLOSED_MONITORS) {
-    const oldest = closedMonitors.keys().next();
-    if (!oldest.done) closedMonitors.delete(oldest.value);
-  }
-}
-
-function isClosed(monitorId: string): boolean {
-  const markedAt = closedMonitors.get(monitorId);
-  if (markedAt === undefined) return false;
-  if (Date.now() - markedAt > CLOSED_MARKER_MS) {
-    closedMonitors.delete(monitorId);
-    return false;
-  }
-  return true;
-}
 
 function registry(): Map<string, Runner> {
   const store = globalThis as unknown as Record<symbol, unknown>;
@@ -303,7 +280,20 @@ function appendStderr(runner: Runner, chunk: string | Buffer): void {
     text.length > STDERR_TAIL_BYTES ? text.slice(-STDERR_TAIL_BYTES) : text;
   runner.lastLineAt = runner.context.now().getTime();
 
-  for (const raw of runner.stderr.split("\n")) {
+  const pending = runner.stderrPending + incoming;
+  const newline = pending.lastIndexOf("\n");
+  let complete = "";
+  if (newline >= 0) {
+    complete = pending.slice(0, newline + 1);
+    runner.stderrPending = pending.slice(newline + 1);
+  } else {
+    runner.stderrPending = pending;
+  }
+  if (runner.stderrPending.length > STDERR_TAIL_BYTES) {
+    runner.stderrPending = runner.stderrPending.slice(-STDERR_TAIL_BYTES);
+  }
+
+  for (const raw of complete.split("\n")) {
     const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     const match = ACK_CONFIRMED.exec(line);
     if (!match) continue;
@@ -458,6 +448,7 @@ function createRunner(
     child: undefined as unknown as FollowChild,
     buffer: "",
     stderr: "",
+    stderrPending: "",
     linesSeen: 0,
     healthy: false,
     restartLimited: false,
@@ -480,9 +471,9 @@ function createRunner(
   };
   const unregister = registerAckHandler(context.monitorId, runner.ack);
   runner.unregister = typeof unregister === "function" ? unregister : () => {};
-  const unregisterClose = registerCloseHandler(context.monitorId, () => {
-    closeCoreFollow(context.monitorId);
-  });
+  const unregisterClose = registerCloseHandler(context.monitorId, () =>
+    closeCoreFollow(context.monitorId),
+  );
   runner.unregisterClose =
     typeof unregisterClose === "function" ? unregisterClose : () => {};
   const key = coreFollowSourceKey(context.source);
