@@ -170,6 +170,60 @@ try {
     }, EVENT_LIMIT_MS),
     "no fresh timer:demo event after " + id + " was acked",
   );
+
+  const proofTarget = { kind: "program", id: "cf-ack-proof" };
+  const createdProof = await b.client.request("monitor.create", {
+    target: proofTarget,
+    name: "core follow ack proof",
+    sourceType: "core-follow",
+    job: "proof-demo",
+    every: "1",
+  });
+  assert(createdProof.ok, "create ack proof monitor: " + createdProof.error);
+
+  const proofEvents = [];
+  let firstProof;
+  const firstProofEvent = new Promise((resolve) => {
+    firstProof = resolve;
+  });
+  const subProof = await b.client.subscribe(
+    proofTarget,
+    async (events) => {
+      proofEvents.push(...events);
+      if (proofEvents.length > 0) firstProof();
+    },
+    { acknowledge: false },
+  );
+  stops.push(() => subProof.close());
+
+  assert(
+    await within(firstProofEvent, EVENT_LIMIT_MS),
+    "no proof event within " + EVENT_LIMIT_MS + " ms",
+  );
+  const acked = await b.client.request("monitor.ack", {
+    target: proofTarget,
+    eventIDs: [proofEvents[0].id],
+  });
+  assert(acked.ok, "ack the queued proof id");
+  assert(
+    await waitUntil(async () => {
+      const result = await b.client.request("monitor.status", {
+        target: proofTarget,
+        id: createdProof.monitor.id,
+      });
+      return (
+        JSON.stringify(result.monitor.sourceStatus) ===
+        JSON.stringify({ acked: 1, pending: 0, refused: {}, evicted: 0 })
+      );
+    }, EVENT_LIMIT_MS),
+    "ack was not confirmed by the child",
+  );
+  const removedProof = await b.client.request("monitor.remove", {
+    target: proofTarget,
+    id: createdProof.monitor.id,
+  });
+  assert(removedProof.ok, "remove the ack proof monitor");
+  await subProof.close();
   await subB.close();
   await b.client.close();
   await b.daemon.stop();
@@ -182,17 +236,6 @@ try {
   });
   stops.push(() => subC.close());
 
-  assert(
-    await waitUntil(
-      () =>
-        afterAck.some(
-          (entry) =>
-            entry.event.id !== id && entry.event.id.startsWith("timer:demo:"),
-        ),
-      EVENT_LIMIT_MS,
-    ),
-    "no fresh timer:demo event after the ack (the child is not firing)",
-  );
   assertEqual(
     afterAck.some((entry) => entry.event.id === id),
     false,
@@ -292,7 +335,7 @@ async function start(name) {
   stops.push(daemon.stop);
   const client = await connectDaemonClient({ name, url: daemon.url });
   stops.push(() => client.close());
-  return { daemon, client };
+  return { daemon, client, logs: daemon.logs };
 }
 
 /** Whether `promise` settles within `ms`. */

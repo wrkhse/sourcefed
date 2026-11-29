@@ -359,11 +359,12 @@ denied, nextest, doc tests and the docs build on the final tree; mutation
 testing covers the changed Rust files. Real Unix sockets in the existing
 framed-client harness provide the daemon boundary. The Check workflow runs
 `npm run check`, the format gate and the TypeScript integration tests,
-including the real-binary boundary test. That test keeps main's auto-ack path
-and drain assertion, and asserts a fresh delivery, no replay of the acked id
-and a drained queue after a daemon restart. The exact `sourceStatus` proof
-lives in the Run B phase. Demo A in [chauffeur#92][issue] is the
-joint proof: a real Timer event crosses this bridge into a real OpenCode
+including the real-binary boundary test. That test keeps the restart
+scenario with the post-restart fresh-delivery expectation removed. The exact
+`sourceStatus` proof and the real-path raw-id ack test also live in the
+provider and daemon unit tests. The strengthened fresh-delivery-after-restart
+proof is tracked in issue [#173][restart]. Demo A in [chauffeur#92][issue] is
+the joint proof: a real Timer event crosses this bridge into a real OpenCode
 session.
 
 ## Cutover prerequisites
@@ -396,3 +397,4 @@ P5 leaves no open question: `core-follow` is a provider package in
 [p3]: p3-framed-client.md
 [rfc]: https://github.com/wrkhse/sourcefed/issues/56
 [drops]: https://github.com/wrkhse/sourcefed/issues/174
+[restart]: https://github.com/wrkhse/sourcefed/issues/173

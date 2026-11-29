@@ -106,17 +106,39 @@ export async function waitForReachable(url, timeoutMs = 20_000) {
   );
 }
 
+const LOG_TAIL_BYTES = 64 * 1024;
+
+function appendLogTail(tail, chunk) {
+  const next = Buffer.concat([tail, chunk]);
+  return next.length > LOG_TAIL_BYTES
+    ? next.subarray(next.length - LOG_TAIL_BYTES)
+    : next;
+}
+
 export function startProcess(command, args, options = {}) {
+  const silent = options.silent;
   const proc = spawn(command, args, {
     cwd: options.cwd,
     env: cleanEnvironment(options.env),
-    stdio: options.silent
-      ? ["ignore", "ignore", "ignore"]
+    stdio: silent
+      ? ["ignore", "pipe", "pipe"]
       : ["ignore", "inherit", "inherit"],
   });
   let stopped = false;
+  let stdoutTail = Buffer.alloc(0);
+  let stderrTail = Buffer.alloc(0);
+  if (silent) {
+    proc.stdout.on("data", (chunk) => {
+      stdoutTail = appendLogTail(stdoutTail, chunk);
+    });
+    proc.stderr.on("data", (chunk) => {
+      stderrTail = appendLogTail(stderrTail, chunk);
+    });
+  }
   return {
     proc,
+    logs: () =>
+      `stdout:\n${stdoutTail.toString("utf8")}\nstderr:\n${stderrTail.toString("utf8")}`,
     stop: async () => {
       if (stopped) return;
       stopped = true;
@@ -157,7 +179,7 @@ export async function startHostDaemon(env) {
   );
   try {
     await waitForReachable(url);
-    return { url, stop: daemon.stop };
+    return { url, stop: daemon.stop, logs: daemon.logs };
   } catch (error) {
     await daemon.stop();
     throw error;
