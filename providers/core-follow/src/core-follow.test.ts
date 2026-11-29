@@ -565,7 +565,8 @@ describe("core-follow bridge", () => {
       await flushAckWrites();
       assert.equal(coreFollowAckStatus(id).evicted, cap);
 
-      for (const eventID of ids.slice(cap)) h.child().note(`sourcefed-core: ack ${eventID}: 1 event(s) removed\n`);
+      for (const eventID of ids.slice(cap))
+        h.child().note(`sourcefed-core: ack ${eventID}: 1 event(s) removed\n`);
       const before = coreFollowAckStatus(id).acked;
       h.child().note(`sourcefed-core: ack ${ids[0]}: 1 event(s) removed\n`);
       acknowledgeCoreFollow(id, [queued(h, ids[0])]);
