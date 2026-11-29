@@ -17,10 +17,15 @@ import {
 import type { SourceContext } from "@sourcefed/sdk";
 import { coreFollowSource } from "./monitor.ts";
 import {
+  ACK_REFUSAL_ID_TOO_LONG,
+  ACK_REFUSAL_PREFIX_MISMATCH,
+  ACK_REFUSAL_SYNTHETIC_EVENT,
   acknowledgeCoreFollow,
   BACKOFF_MS,
   closeCoreFollow,
   coreFollowAckCount,
+  coreFollowAckStatus,
+  CoreFollowAckIdError,
   CoreFollowBinaryNotAbsoluteError,
   CoreFollowBinaryNotConfiguredError,
   coreFollowIdleMs,
@@ -28,9 +33,12 @@ import {
   coreFollowRunnerIds,
   MAX_ACKED_IDS,
   MAX_ACK_ID_BYTES,
+  MAX_ACK_STATUS_COUNT,
   MAX_CORE_LINE_BYTES,
   pollCoreFollow,
+  rawAckID,
   restartLimitFor,
+  saturatingAckCount,
   type CoreFollowDeps,
 } from "./poll.ts";
 import type { CoreFollowSource } from "./schema.ts";
@@ -157,6 +165,11 @@ function harness(job: string, clock: { now: Date }): Harness {
   };
 }
 
+/** Composite queued id the daemon hands to acknowledgeEvents. */
+function queued(h: Harness, raw: string): string {
+  return h.context.monitorId + ":" + raw;
+}
+
 describe("core-follow bridge", () => {
   before(() => {
     savedBinary = process.env.SOURCEFED_CORE_FOLLOW_BIN;
@@ -202,7 +215,7 @@ describe("core-follow bridge", () => {
       );
       assert.deepEqual(h.child().writes, []);
 
-      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, line.id)]);
       await Promise.resolve();
       assert.deepEqual(h.child().writes, [`ack ${line.id}\n`]);
     } finally {
@@ -233,7 +246,7 @@ describe("core-follow bridge", () => {
       );
       assert.deepEqual(h.child().writes, []);
 
-      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, line.id)]);
       await Promise.resolve();
       assert.deepEqual(h.child().writes, [`ack ${line.id}\n`]);
 
@@ -480,10 +493,17 @@ describe("core-follow bridge", () => {
       for (let i = 0; i < MAX_ACKED_IDS + 1; i += 1) {
         ids[i] = `ledger-${i}`;
       }
-      acknowledgeCoreFollow(h.context.monitorId, ids);
+      acknowledgeCoreFollow(
+        h.context.monitorId,
+        ids.map((id) => queued(h, id)),
+      );
       await flushAckWrites();
 
       assert.equal(coreFollowAckCount(h.context.monitorId), MAX_ACKED_IDS);
+      assert.equal(
+        coreFollowAckStatus(h.context.monitorId).pending,
+        MAX_ACKED_IDS,
+      );
 
       // The oldest id fell off the bounded ledger, so its replay is delivered.
       h.child().line({ id: ids[0], kind: "timer.fired" });
@@ -512,7 +532,7 @@ describe("core-follow bridge", () => {
         [line.id],
       );
 
-      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, line.id)]);
       await flushAckWrites();
       assert.equal(coreFollowAckCount(h.context.monitorId), 1);
 
@@ -545,7 +565,7 @@ describe("core-follow bridge", () => {
         [line.id],
       );
 
-      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, line.id)]);
       await flushAckWrites();
       assert.equal(coreFollowAckCount(h.context.monitorId), 1);
 
@@ -626,14 +646,14 @@ describe("core-follow bridge", () => {
         [line.id],
       );
 
-      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, line.id)]);
       await flushAckWrites();
       assert.equal(coreFollowAckCount(h.context.monitorId), 1);
 
       h.child().note("sourcefed-core: ack reconfirm-1: 1 event(s) removed\n");
       assert.equal(coreFollowAckCount(h.context.monitorId), 0);
 
-      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, line.id)]);
       await flushAckWrites();
       assert.equal(coreFollowAckCount(h.context.monitorId), 1);
 
@@ -710,6 +730,104 @@ describe("core-follow bridge", () => {
       if (savedBinary === undefined)
         delete process.env.SOURCEFED_CORE_FOLLOW_BIN;
       else process.env.SOURCEFED_CORE_FOLLOW_BIN = savedBinary;
+    }
+  });
+
+  test("raw_ids_with_colons_are_stripped_by_one_exact_prefix", () => {
+    assert.equal(
+      rawAckID("m:with:colon", "m:with:colon:timer:job:a:b"),
+      "timer:job:a:b",
+    );
+    assert.throws(
+      () => rawAckID("m", "m-x:timer:1"),
+      (error) =>
+        error instanceof CoreFollowAckIdError &&
+        error.name === "core-follow-ack-id-error" &&
+        error.reason === ACK_REFUSAL_PREFIX_MISMATCH,
+    );
+  });
+
+  test("malformed_acks_are_refused_by_name", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("malformed", clock);
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+
+      acknowledgeCoreFollow(h.context.monitorId, [
+        "wrong:id",
+        h.context.monitorId + ":overflow",
+        h.context.monitorId + ":" + "x".repeat(MAX_ACK_ID_BYTES + 1),
+      ]);
+      await flushAckWrites();
+
+      assert.deepEqual(h.child().writes, []);
+      assert.deepEqual(coreFollowAckStatus(h.context.monitorId).refused, {
+        "core-ack-id-prefix-mismatch": 1,
+        "core-ack-id-synthetic-event": 1,
+        "core-ack-id-too-long": 1,
+      });
+
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, "valid-1")]);
+      await flushAckWrites();
+      assert.deepEqual(h.child().writes, ["ack valid-1\n"]);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("ack_status_counts_and_saturates", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("status", clock);
+    const id = h.context.monitorId;
+    const line = { id: "status-1", kind: "timer.fired" };
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+      h.child().line(line);
+      await pollCoreFollow(h.context, h.deps);
+
+      acknowledgeCoreFollow(id, [queued(h, line.id)]);
+      await flushAckWrites();
+      assert.deepEqual(coreFollowAckStatus(id), {
+        acked: 0,
+        pending: 1,
+        refused: {},
+      });
+
+      h.child().note("sourcefed-core: ack status-1: 1 event(s) removed\n");
+      assert.deepEqual(coreFollowAckStatus(id), {
+        acked: 1,
+        pending: 0,
+        refused: {},
+      });
+
+      acknowledgeCoreFollow(id, [queued(h, line.id)]);
+      await flushAckWrites();
+      assert.deepEqual(coreFollowAckStatus(id), {
+        acked: 1,
+        pending: 1,
+        refused: {},
+      });
+
+      h.child().note("sourcefed-core: ack status-1: 0 event(s) removed\n");
+      assert.deepEqual(coreFollowAckStatus(id), {
+        acked: 1,
+        pending: 0,
+        refused: {},
+      });
+
+      assert.equal(saturatingAckCount(0), 1);
+      assert.equal(
+        saturatingAckCount(MAX_ACK_STATUS_COUNT - 1),
+        MAX_ACK_STATUS_COUNT,
+      );
+      assert.equal(
+        saturatingAckCount(MAX_ACK_STATUS_COUNT),
+        MAX_ACK_STATUS_COUNT,
+      );
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
     }
   });
 });

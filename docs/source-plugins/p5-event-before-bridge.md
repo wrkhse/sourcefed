@@ -30,7 +30,7 @@ flowchart LR
     Queue -->|"subscribe"| OC["OpenCodeBridge"]
     OC -->|"session.synthetic"| Session["agent session"]
     Session -->|"delivery, then acknowledgeEvents"| Bridge
-    Bridge -->|"ack id on stdin"| Timer
+    Bridge -->|"ack raw event id on stdin"| Timer
 ```
 
 ## What it builds
@@ -159,8 +159,15 @@ keyed by monitor id, `--max-polls 65535`, `--event-before-socket <PATH>`
 and `--event-before-plugin <NAME>`. Stdout lines become `MonitorEvent`s
 through the runtime sink, the queue and the subscription path, which delivers
 them with `session.synthetic`. `acknowledgeEvents` calls a registered
-callback after delivery, and the bridge writes `ack <id>\n` on stdin only
-then.
+callback after delivery, and the bridge writes to stdin only then.
+
+Queued ids are `<monitor.id>:<raw event id>`. The bridge removes exactly one
+`<monitor.id>:` prefix and writes the raw child id as `ack <raw event id>\n`.
+Both monitor ids and raw ids may contain `:`, so the boundary is an exact
+one-prefix removal, not a split. The bridge refuses an id with a named reason
+when the exact prefix is absent, when the raw remainder exceeds
+`MAX_ACK_ID_BYTES = 256`, or when the raw id is the daemon's synthetic
+`overflow` event.
 
 The bridge checks the job against the same 128-byte cap at
 `monitor.create` and returns `core-follow-job-too-long`; a test asserts a
@@ -214,8 +221,11 @@ Bounds, all named in one place:
   `--job` at 128 bytes, so the id is at most 165 bytes even with a
   nanosecond timestamp; the 256-byte ack cap is a backstop for a corrupt
   child. An over-cap id is refused at intake as `core-ack-id-too-long` with
-  no delivery, and `ack <id>\n` is at most 261 bytes, within Rust's
-  512-byte stdin cap.
+  no delivery, and `ack <raw event id>\n` is at most 261 bytes, within Rust's
+  512-byte stdin cap. The byte cap is checked on the raw remainder after the
+  prefix is removed. The three refusal reasons are
+  `core-ack-id-prefix-mismatch`, `core-ack-id-too-long` and
+  `core-ack-id-synthetic-event`.
 - **Child deadline:** `CORE_FOLLOW_IDLE_MS = 2 * every * 1000 + CORE_FOLLOW_MARGIN_MS`,
   with `CORE_FOLLOW_MARGIN_MS = 30_000`; two periods cover the fixture's
   alternate drop, and the margin covers scheduling jitter. The limit derives
@@ -236,9 +246,24 @@ Bounds, all named in one place:
   days cannot stop the source. At the limit, `core-follow-restart-limit`
   appears in `MonitorView.detail` from the source's `detail()`,
   visible through `monitor.status`, and in the log.
-- **Ack framing:** one line `ack <event-id>\n` per delivered id, serialized,
-  written only after `acknowledgeEvents`; `stop\n` on shutdown. No
-  ack is written on stdout, at startup, or before delivery.
+- **Ack framing:** the written line is `ack <raw event id>\n`, one per
+  delivered event, serialized, only after `acknowledgeEvents`; `stop\n` on
+  shutdown. No ack is written on stdout, at startup, or before delivery.
+- **Ack confirmation status:** `MonitorView.coreFollowAck` is exactly
+  `{ acked: number; pending: number; refused: Record<string, number> }`.
+  `acked` counts acks the child confirmed with
+  `sourcefed-core: ack <id>: N event(s) removed` where N is at least 1; the
+  child also prints the line when 0 events were removed, and that does not
+  count. `pending` counts acks forwarded but not yet confirmed; `refused`
+  counts refusals by named reason.
+  `acked` and each `refused` value are plain integers that saturate at
+  `MAX_ACK_STATUS_COUNT = 1_000_000`; `pending` is bounded by the ledger cap
+  `MAX_ACKED_IDS = 1000`. The field exists only for `core-follow` monitors and
+  is developer-facing until cutover. The `monitor.status` RPC returns it in
+  `result.monitor.coreFollowAck`, and `sourcefed monitor status --id
+  <MONITOR_ID>` prints it as JSON. A confirmed delivery reads
+  `{"acked": 1, "pending": 0, "refused": {}}`; a joint demo asserts exactly
+  those two numbers.
 
 The TypeScript side holds no verdict logic: it never imports tack wire types,
 never opens the tack socket and never parses an `eventBefore` outcome. The
@@ -249,8 +274,8 @@ added.
 child and a fake `session.synthetic`:
 
 - `an_ack_waits_for_delivery` asserts the delivery callback resolves before
-  `ack <id>` appears on stdin, and that withholding the ack replays the same
-  line on the next child run.
+  `ack <raw event id>` appears on stdin, and that withholding the ack replays
+  the same line on the next child run.
 - `a_replayed_unacked_event_is_delivered_again` asserts the replay reaches
   the session, while a replay of an acked id is consumed and acked again.
 - `an_over_long_line_and_an_oversized_id_are_rejected_by_name` asserts
@@ -269,6 +294,20 @@ child and a fake `session.synthetic`:
 - `core_follow_is_absent_until_configured` asserts `SOURCE_TYPES` and the
   `monitor_create` schema omit the source with no binary config, and that a
   create attempt names `core-follow-not-configured`.
+- `a_daemon_ack_removes_exactly_one_child_event_and_confirms` drives
+  `createQueuedMonitorEvent` through `SourcefedDaemon.acknowledgeEvents` and
+  asserts the exact one-event-removed note and no child queue entry. Through
+  `monitor.status`, `coreFollowAck` reads `{ acked: 0, pending: 1, refused: {} }`
+  and then `{ acked: 1, pending: 0, refused: {} }`.
+- `a_synthetic_overflow_ack_is_never_forwarded_to_the_child` asserts the
+  daemon's `overflow` event writes no ack line and counts as
+  `core-ack-id-synthetic-event`.
+- `raw_ids_with_colons_are_stripped_by_one_exact_prefix` asserts monitor ids
+  and raw ids containing `:` yield the exact raw id.
+- `malformed_acks_are_refused_by_name` asserts a missing prefix and an
+  over-cap raw remainder write nothing and count under their named reasons.
+- `ack_status_counts_and_saturates` asserts `acked`, `pending` and `refused`
+  move as described and `acked` stops at `MAX_ACK_STATUS_COUNT`.
 
 `scripts/integration/core-follow.test.mjs` runs the real built
 `sourcefed-core` binary under the bridge with the existing fake tack socket.
@@ -302,6 +341,8 @@ session.
 | Failure policy | A filter failure keeps the event with a named reason, as [P3][p3] records                              | supervisor | 2026-11-28 |
 | Surface        | `core-follow` registers only with `SOURCEFED_CORE_FOLLOW_BIN`; no guide or skills entry before cutover | manager    | 2026-11-28 |
 | Seen-check     | `store.is_seen` before `decide_before` so a replayed id makes no hook call                             | manager    | 2026-11-29 |
+| Ack id         | Strip one exact `<monitor.id>:` prefix so the child gets the raw id; refusals are named                | manager    | 2026-11-29 |
+| Ack status     | Bounded per-monitor counts on `MonitorView.coreFollowAck`, read through `monitor.status`               | manager    | 2026-11-29 |
 
 P5 leaves no open question: `core-follow` is a provider package in
 `SOURCE_MAP` that shares the daemon's queue, target and delivery paths.

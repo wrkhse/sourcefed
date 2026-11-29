@@ -1,0 +1,258 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import {
+  createQueuedMonitorEvent,
+  InMemoryMonitorEventQueue,
+  InMemoryMonitorStore,
+  type MonitorEvent,
+  type MonitorRecord,
+  type MonitorTarget,
+} from "@sourcefed/core";
+import {
+  closeCoreFollow,
+  coreFollowAckCount,
+  pollCoreFollow,
+  type CoreFollowDeps,
+  type CoreFollowSource,
+} from "@sourcefed/provider-core-follow";
+import { dispatchDaemonRequest } from "./dispatch.ts";
+import type { MonitorView } from "./types";
+
+let SourcefedDaemon: typeof import("./daemon.ts").SourcefedDaemon;
+
+type Daemon = InstanceType<typeof SourcefedDaemon>;
+type Deps = Required<CoreFollowDeps>;
+type CoreFollowContext = Parameters<typeof pollCoreFollow>[0];
+
+const FIXED_AT = "2026-11-29T00:00:00Z";
+
+class PendingChild extends EventEmitter {
+  readonly stdout = new EventEmitter();
+  readonly stderr = new EventEmitter();
+  readonly writes: string[] = [];
+  pending: string[] = [];
+  readonly notes: string[] = [];
+  confirmationsHeld = false;
+  held: string[] = [];
+  readonly stdin = {
+    write: (chunk: string) => {
+      this.writes.push(chunk);
+      const line = chunk.trimEnd();
+      if (line.startsWith("ack ")) {
+        const id = line.slice(4);
+        const beforeCount = this.pending.length;
+        this.pending = this.pending.filter((value) => value !== id);
+        const removed = beforeCount - this.pending.length;
+        const note = `sourcefed-core: ack ${id}: ${removed} event(s) removed\n`;
+        this.notes.push(note);
+        if (this.confirmationsHeld) this.held.push(note);
+        else this.note(note);
+      }
+      return true;
+    },
+  };
+
+  note(text: string): void {
+    this.stderr.emit("data", Buffer.from(text));
+  }
+
+  holdConfirmations(): void {
+    this.confirmationsHeld = true;
+  }
+
+  releaseConfirmations(): void {
+    this.confirmationsHeld = false;
+    for (const note of this.held) this.note(note);
+    this.held = [];
+  }
+
+  line(event: MonitorEvent): void {
+    if (event.id !== undefined) this.pending.push(event.id);
+    this.stdout.emit("data", Buffer.from(JSON.stringify(event) + "\n"));
+  }
+}
+
+type Harness = {
+  monitor: MonitorRecord;
+  event: MonitorEvent;
+  queue: InMemoryMonitorEventQueue;
+  daemon: Daemon;
+  child: PendingChild;
+  deps: Deps;
+  context: CoreFollowContext;
+};
+
+function makeHarness(label: string): Harness {
+  const source: CoreFollowSource = {
+    type: "core-follow",
+    job: "demo",
+    every: "60",
+  };
+  const target: MonitorTarget = { kind: "test", id: `session-${label}` };
+  const monitor: MonitorRecord = {
+    id: `m:red:${label}`,
+    name: `red-${label}`,
+    source,
+    target,
+    delivery: "poll",
+    pollIntervalSec: 15,
+    enabled: true,
+    createdAt: FIXED_AT,
+    updatedAt: FIXED_AT,
+    cursors: {},
+  };
+  const event: MonitorEvent = {
+    source,
+    kind: "timer.fired",
+    id: `timer:demo:with:colons:${FIXED_AT}`,
+    at: FIXED_AT,
+    summary: "red proof fired",
+    actionable: true,
+  };
+  const queue = new InMemoryMonitorEventQueue();
+  const daemon = new SourcefedDaemon({
+    store: new InMemoryMonitorStore({ monitors: [monitor] }),
+    eventQueue: queue,
+  });
+  const child = new PendingChild();
+  const deps: Deps = {
+    spawn: (() => child) as unknown as Deps["spawn"],
+    sleep: async () => {},
+    kill: () => {},
+  };
+  const context: CoreFollowContext = {
+    source,
+    cursor: undefined,
+    monitorId: monitor.id,
+    http: {} as never,
+    mcp: {} as never,
+    now: () => new Date(FIXED_AT),
+  };
+  return { monitor, event, queue, daemon, child, deps, context };
+}
+
+function flushAckWrites(): Promise<void> {
+  return new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+describe("core-follow ack through the daemon", () => {
+  let savedBinary: string | undefined;
+
+  before(async () => {
+    savedBinary = process.env.SOURCEFED_CORE_FOLLOW_BIN;
+    process.env.SOURCEFED_CORE_FOLLOW_BIN = path.join(
+      os.tmpdir(),
+      "sourcefed-core-red-proof",
+    );
+    ({ SourcefedDaemon } = await import("./daemon.ts"));
+  });
+
+  after(() => {
+    if (savedBinary === undefined) delete process.env.SOURCEFED_CORE_FOLLOW_BIN;
+    else process.env.SOURCEFED_CORE_FOLLOW_BIN = savedBinary;
+  });
+
+  test("a_daemon_ack_removes_exactly_one_child_event_and_confirms", async () => {
+    const { monitor, event, queue, daemon, child, deps, context } =
+      makeHarness("raw-id");
+
+    try {
+      assert.equal(
+        createQueuedMonitorEvent(monitor, event).id,
+        `${monitor.id}:${event.id}`,
+      );
+
+      await pollCoreFollow(context, deps);
+      child.holdConfirmations();
+
+      const queued = await queue.enqueue({ monitor, event });
+      assert.equal(queued.id, `${monitor.id}:${event.id}`);
+
+      child.line(event);
+      await daemon.acknowledgeEvents(monitor.target, [queued.id]);
+      await flushAckWrites();
+
+      assert.deepEqual(child.writes, [`ack ${event.id}\n`]);
+      assert.deepEqual(child.pending, []);
+
+      const beforeStatus = (await dispatchDaemonRequest(
+        daemon,
+        "monitor.status",
+        { target: monitor.target, id: monitor.id },
+      )) as { ok: boolean; monitor?: MonitorView };
+      assert.equal(beforeStatus.ok, true);
+      assert.deepEqual(beforeStatus.monitor?.coreFollowAck, {
+        acked: 0,
+        pending: 1,
+        refused: {},
+      });
+
+      child.releaseConfirmations();
+      const afterStatus = (await dispatchDaemonRequest(
+        daemon,
+        "monitor.status",
+        { target: monitor.target, id: monitor.id },
+      )) as { ok: boolean; monitor?: MonitorView };
+      assert.equal(afterStatus.ok, true);
+      assert.deepEqual(afterStatus.monitor?.coreFollowAck, {
+        acked: 1,
+        pending: 0,
+        refused: {},
+      });
+
+      assert.deepEqual(child.notes, [
+        `sourcefed-core: ack ${event.id}: 1 event(s) removed\n`,
+      ]);
+      assert.equal(coreFollowAckCount(monitor.id), 0);
+    } finally {
+      await closeCoreFollow(monitor.id, deps);
+    }
+  });
+
+  test("a_synthetic_overflow_ack_is_never_forwarded_to_the_child", async () => {
+    const { monitor, queue, daemon, child, deps, context } =
+      makeHarness("overflow");
+
+    try {
+      await pollCoreFollow(context, deps);
+
+      const overflow: MonitorEvent = {
+        source: monitor.source,
+        kind: "overflow",
+        id: "overflow",
+        at: FIXED_AT,
+        summary:
+          `Sourcefed dropped 1 unacknowledged event of monitor ${monitor.id}; ` +
+          "re-list its source",
+        body:
+          "A target holds at most 1,000 unacknowledged events, and the oldest " +
+          "go first. Acknowledge events once they are handled.",
+        actionable: true,
+        subject: { type: "monitor", key: monitor.id, dropped: 1 },
+      };
+      const queued = await queue.enqueue({ monitor, event: overflow });
+      assert.equal(queued.id, `${monitor.id}:overflow`);
+
+      await daemon.acknowledgeEvents(monitor.target, [queued.id]);
+      await flushAckWrites();
+
+      assert.deepEqual(child.writes, []);
+
+      const status = (await dispatchDaemonRequest(daemon, "monitor.status", {
+        target: monitor.target,
+        id: monitor.id,
+      })) as { ok: boolean; monitor?: MonitorView };
+      assert.equal(status.ok, true);
+      assert.deepEqual(status.monitor?.coreFollowAck, {
+        acked: 0,
+        pending: 0,
+        refused: { "core-ack-id-synthetic-event": 1 },
+      });
+    } finally {
+      await closeCoreFollow(monitor.id, deps);
+    }
+  });
+});

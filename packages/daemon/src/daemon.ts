@@ -11,6 +11,7 @@ import {
   type MonitorTarget,
   type QueuedMonitorEvent,
 } from "@sourcefed/core";
+import { coreFollowAckStatus } from "@sourcefed/provider-core-follow";
 import {
   isSource,
   SOURCE_MAP,
@@ -560,6 +561,10 @@ export function monitorView(monitor: MonitorRecord): MonitorView {
       monitor.cursors.__lastPolledAt ?? monitor.cursors.__lastAttemptAt,
     ),
     webhookHeartbeatAt: cursorTime(monitor.cursors.__webhookHeartbeatAt),
+    coreFollowAck:
+      monitor.source.type === "core-follow"
+        ? coreFollowAckStatus(monitor.id)
+        : undefined,
   };
 }
 

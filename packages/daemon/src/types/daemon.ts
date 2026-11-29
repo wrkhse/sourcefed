@@ -5,6 +5,7 @@ import type {
   MonitorTarget,
   QueuedMonitorEvent,
 } from "@sourcefed/core";
+import type { CoreFollowAckStatus } from "@sourcefed/provider-core-follow";
 import type { ChauffeurTriage } from "../triage/triage.ts";
 
 /** Chauffeur v2 triage at the sink: the real ChauffeurTriage, or a fake in tests. */
@@ -65,6 +66,7 @@ export type MonitorView = {
   unresponsive: boolean;
   lastPolledAt?: string;
   webhookHeartbeatAt?: string;
+  coreFollowAck?: CoreFollowAckStatus | undefined;
 };
 
 export type LogEntryView = {

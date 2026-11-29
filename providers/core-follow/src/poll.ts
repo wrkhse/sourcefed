@@ -24,12 +24,16 @@ export const RESTART_LIMIT_DETAIL = "core-follow-restart-limit";
 // Mirrors Rust's MAX_PENDING_EVENTS (rust/crates/core/src/store.rs): the child
 // holds at most this many pending events, so the ack ledger needs no more ids.
 export const MAX_ACKED_IDS = 1000;
+export const MAX_ACK_STATUS_COUNT = 1_000_000;
+export const ACK_REFUSAL_PREFIX_MISMATCH = "core-ack-id-prefix-mismatch";
+export const ACK_REFUSAL_ID_TOO_LONG = "core-ack-id-too-long";
+export const ACK_REFUSAL_SYNTHETIC_EVENT = "core-ack-id-synthetic-event";
 
 const MAX_BUFFER_BYTES = 1024 * 1024;
 const STDERR_TAIL_BYTES = 4096;
 const FOLLOW_COMPLETE = "sourcefed-core: follow-complete";
 const REAP_GRACE_MS = 2000;
-const ACK_CONFIRMED = /^sourcefed-core: ack (.+?): \d+ event\(s\) removed$/;
+const ACK_CONFIRMED = /^sourcefed-core: ack (.+?): (\d+) event\(s\) removed$/;
 
 export class CoreFollowBinaryNotConfiguredError extends Error {
   constructor() {
@@ -45,6 +49,13 @@ export class CoreFollowBinaryNotAbsoluteError extends Error {
         JSON.stringify(value),
     );
     this.name = "core-follow-binary-not-absolute";
+  }
+}
+
+export class CoreFollowAckIdError extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+    this.name = "core-follow-ack-id-error";
   }
 }
 
@@ -104,6 +115,8 @@ type Runner = {
   exited: boolean;
   acked: Set<string>;
   ackOrder: string[];
+  ackConfirmed: number;
+  ackRefused: Map<string, number>;
   waiters: Set<(exited: boolean) => void>;
   writes: Promise<void>;
   context: SourceContext<CoreFollowSource>;
@@ -266,6 +279,51 @@ export function coreFollowAckCount(monitorId: string): number {
   return registry().get(monitorId)?.acked.size ?? 0;
 }
 
+export type CoreFollowAckStatus = {
+  acked: number;
+  pending: number;
+  refused: Record<string, number>;
+};
+
+/** Strip exactly one monitor-id prefix; the remainder is the child's raw id. */
+export function rawAckID(monitorID: string, queuedID: string): string {
+  const prefix = monitorID + ":";
+  if (!queuedID.startsWith(prefix))
+    throw new CoreFollowAckIdError(ACK_REFUSAL_PREFIX_MISMATCH);
+
+  const raw = queuedID.slice(prefix.length);
+  if (raw === "" || raw === "overflow")
+    throw new CoreFollowAckIdError(ACK_REFUSAL_SYNTHETIC_EVENT);
+  if (Buffer.byteLength(raw, "utf8") > MAX_ACK_ID_BYTES)
+    throw new CoreFollowAckIdError(ACK_REFUSAL_ID_TOO_LONG);
+
+  return raw;
+}
+
+export function saturatingAckCount(value: number): number {
+  return value >= MAX_ACK_STATUS_COUNT ? MAX_ACK_STATUS_COUNT : value + 1;
+}
+
+function refuseAck(runner: Runner, reason: string): void {
+  runner.refusals.add(reason);
+  runner.ackRefused.set(
+    reason,
+    saturatingAckCount(runner.ackRefused.get(reason) ?? 0),
+  );
+}
+
+/** Cumulative confirmation and refusal counts for a live monitor. */
+export function coreFollowAckStatus(monitorID: string): CoreFollowAckStatus {
+  const runner = registry().get(monitorID);
+  if (!runner) return { acked: 0, pending: 0, refused: {} };
+
+  return {
+    acked: runner.ackConfirmed,
+    pending: runner.acked.size,
+    refused: Object.fromEntries(runner.ackRefused),
+  };
+}
+
 function boundBuffer(buffer: string): string {
   let kept = buffer;
   while (Buffer.byteLength(kept, "utf8") > MAX_BUFFER_BYTES) {
@@ -323,8 +381,11 @@ function appendStderr(runner: Runner, chunk: string | Buffer): void {
     const match = ACK_CONFIRMED.exec(line);
     if (!match) continue;
     const id = match[1];
+    const removed = Number(match[2]);
     // A confirmation for an id we never acked has nothing to release.
     if (!runner.acked.delete(id)) continue;
+    if (removed > 0)
+      runner.ackConfirmed = saturatingAckCount(runner.ackConfirmed);
     const at = runner.ackOrder.indexOf(id);
     if (at >= 0) runner.ackOrder.splice(at, 1);
   }
@@ -485,13 +546,25 @@ function createRunner(
     unregisterClose: () => {},
     acked: new Set<string>(),
     ackOrder: [],
+    ackConfirmed: 0,
+    ackRefused: new Map<string, number>(),
     exited: true,
     killed: false,
     waiters: new Set<(exited: boolean) => void>(),
     writes: Promise.resolve(),
     context,
     ack: async (ids) => {
-      for (const id of ids) writeAck(runner, id);
+      for (const queuedID of ids) {
+        try {
+          writeAck(runner, rawAckID(runner.context.monitorId, queuedID));
+        } catch (error) {
+          if (error instanceof CoreFollowAckIdError) {
+            refuseAck(runner, error.reason);
+            continue;
+          }
+          throw error;
+        }
+      }
     },
   };
   const unregister = registerAckHandler(context.monitorId, runner.ack);
