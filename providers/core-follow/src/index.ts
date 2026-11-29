@@ -5,6 +5,7 @@ export {
   closeCoreFollow,
   coreFollowAckCount,
   coreFollowBinary,
+  CoreFollowBinaryNotAbsoluteError,
   CoreFollowBinaryNotConfiguredError,
   CORE_FOLLOW_MARGIN_MS,
   coreFollowIdleMs,

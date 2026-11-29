@@ -82,6 +82,34 @@ describe("core-follow registration", () => {
     }
   });
 
+  test("with a bare binary name, the source is hidden and its creation is refused", async () => {
+    const saved = save();
+    process.env[BIN] = "sourcefed-core";
+
+    try {
+      const daemon = (await import(bundleURL("bare-bin"))) as DaemonBundle;
+
+      assert.equal(daemon.SOURCE_TYPES.includes("core-follow"), false);
+      assert.equal(offeredTypes(daemon).includes("core-follow"), false);
+
+      const service = new daemon.SourcefedDaemon({
+        store: new InMemoryMonitorStore(),
+        eventQueue: new InMemoryMonitorEventQueue(),
+      });
+      const result = await service.createMonitor(target, {
+        name: "follow",
+        sourceType: "core-follow",
+      });
+      assert.deepEqual(result, {
+        ok: false,
+        error: "core-follow-binary-not-absolute",
+      });
+      await service.stop();
+    } finally {
+      restore(saved);
+    }
+  });
+
   test("with a binary, the source is offered and its settings are inherited", async () => {
     const saved = save();
     const binary = path.join(os.tmpdir(), "sourcefed-core-follow");

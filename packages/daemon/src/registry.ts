@@ -1,3 +1,4 @@
+import path from "node:path";
 import type {
   Monitor,
   MonitorCreateInput,
@@ -23,7 +24,9 @@ export const SOURCE_MAP: Record<string, Monitor<any>> = {
   timer: TimerMonitor,
 };
 
-if (process.env.SOURCEFED_CORE_FOLLOW_BIN)
+const configuredBinary = process.env.SOURCEFED_CORE_FOLLOW_BIN;
+
+if (configuredBinary && path.isAbsolute(configuredBinary))
   SOURCE_MAP["core-follow"] = CoreFollowMonitor;
 
 export const SOURCE_TYPES = Object.keys(SOURCE_MAP) as [string, ...string[]];
@@ -31,8 +34,10 @@ export const SOURCE_TYPES = Object.keys(SOURCE_MAP) as [string, ...string[]];
 export const SOURCE_UNAVAILABLE: Record<string, string> = Object.create(
   null,
 ) as Record<string, string>;
-if (!process.env.SOURCEFED_CORE_FOLLOW_BIN)
+if (!configuredBinary)
   SOURCE_UNAVAILABLE["core-follow"] = "core-follow-not-configured";
+else if (!path.isAbsolute(configuredBinary))
+  SOURCE_UNAVAILABLE["core-follow"] = "core-follow-binary-not-absolute";
 
 export function sourceDefinition(source: MonitorSource): Monitor<any> {
   return SOURCE_MAP[source.type as keyof typeof SOURCE_MAP];

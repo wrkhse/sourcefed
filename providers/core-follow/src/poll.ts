@@ -38,9 +38,21 @@ export class CoreFollowBinaryNotConfiguredError extends Error {
   }
 }
 
+export class CoreFollowBinaryNotAbsoluteError extends Error {
+  constructor(value: string) {
+    super(
+      "SOURCEFED_CORE_FOLLOW_BIN must be an absolute path, got " +
+        JSON.stringify(value),
+    );
+    this.name = "core-follow-binary-not-absolute";
+  }
+}
+
 export function coreFollowBinary(): string {
   const binary = process.env.SOURCEFED_CORE_FOLLOW_BIN;
   if (!binary) throw new CoreFollowBinaryNotConfiguredError();
+  if (!path.isAbsolute(binary))
+    throw new CoreFollowBinaryNotAbsoluteError(binary);
   return binary;
 }
 
