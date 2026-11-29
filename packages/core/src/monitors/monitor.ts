@@ -33,6 +33,9 @@ export abstract class Monitor<TSource extends MonitorSource = MonitorSource> {
   readonly webhook?: WebhookMonitor<TSource>;
   readonly wake?: MonitorWake<TSource>;
   readonly defaultPollIntervalSec?: number;
+  /** Small, fixed-shape JSON a source exposes on monitor status; absent when the
+   * source has no hook. */
+  readonly status?: (monitorID: string) => Record<string, unknown> | undefined;
 
   protected constructor(options: MonitorOptions<TSource>) {
     this.type = options.type;

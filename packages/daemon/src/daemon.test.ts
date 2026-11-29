@@ -34,6 +34,7 @@ describe("SourcefedDaemon", () => {
       type: "jira",
       issueKey: "ADEPT-43742",
     });
+    assert.equal(created.monitor?.sourceStatus, undefined);
 
     const listed = await daemon.listMonitors(target);
     assert.equal(listed.ok ? listed.monitors?.length : undefined, 1);

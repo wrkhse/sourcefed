@@ -13,6 +13,11 @@ export type QueuedMonitorEvent = {
    * through, so a host skips its own v1 gate. Absent otherwise; never false.
    */
   chauffeurTriaged?: true;
+  /**
+   * Set only on the daemon's synthetic overflow marker from `recordOverflow`.
+   * Absent on all source events; never false.
+   */
+  synthetic?: true;
 };
 
 export interface MonitorEventQueue {

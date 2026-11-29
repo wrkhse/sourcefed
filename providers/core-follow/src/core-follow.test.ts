@@ -17,10 +17,14 @@ import {
 import type { SourceContext } from "@sourcefed/sdk";
 import { coreFollowSource } from "./monitor.ts";
 import {
+  ACK_REFUSAL_ID_TOO_LONG,
+  ACK_REFUSAL_PREFIX_MISMATCH,
   acknowledgeCoreFollow,
   BACKOFF_MS,
   closeCoreFollow,
   coreFollowAckCount,
+  coreFollowAckStatus,
+  CoreFollowAckIdError,
   CoreFollowBinaryNotAbsoluteError,
   CoreFollowBinaryNotConfiguredError,
   coreFollowIdleMs,
@@ -28,9 +32,12 @@ import {
   coreFollowRunnerIds,
   MAX_ACKED_IDS,
   MAX_ACK_ID_BYTES,
+  MAX_ACK_STATUS_COUNT,
   MAX_CORE_LINE_BYTES,
   pollCoreFollow,
+  rawAckID,
   restartLimitFor,
+  saturatingAckCount,
   type CoreFollowDeps,
 } from "./poll.ts";
 import type { CoreFollowSource } from "./schema.ts";
@@ -157,6 +164,11 @@ function harness(job: string, clock: { now: Date }): Harness {
   };
 }
 
+/** Composite queued id the daemon hands to acknowledgeEvents. */
+function queued(h: Harness, raw: string): string {
+  return h.context.monitorId + ":" + raw;
+}
+
 describe("core-follow bridge", () => {
   before(() => {
     savedBinary = process.env.SOURCEFED_CORE_FOLLOW_BIN;
@@ -202,7 +214,7 @@ describe("core-follow bridge", () => {
       );
       assert.deepEqual(h.child().writes, []);
 
-      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, line.id)]);
       await Promise.resolve();
       assert.deepEqual(h.child().writes, [`ack ${line.id}\n`]);
     } finally {
@@ -233,7 +245,7 @@ describe("core-follow bridge", () => {
       );
       assert.deepEqual(h.child().writes, []);
 
-      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, line.id)]);
       await Promise.resolve();
       assert.deepEqual(h.child().writes, [`ack ${line.id}\n`]);
 
@@ -245,6 +257,33 @@ describe("core-follow bridge", () => {
         `ack ${line.id}\n`,
         `ack ${line.id}\n`,
       ]);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("an_id_less_child_line_is_refused_by_name", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("id-less", clock);
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+
+      h.child().line({ kind: "timer.fired", summary: "no id" });
+      h.child().line({ id: "", kind: "timer.fired", summary: "empty id" });
+
+      const refused = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(eventsOf(refused), []);
+      assert.deepEqual(coreFollowAckStatus(h.context.monitorId).refused, {
+        "core-ack-id-missing": 2,
+      });
+
+      h.child().line({ id: "id-less-valid", kind: "timer.fired" });
+      const delivered = await pollCoreFollow(h.context, h.deps);
+      assert.deepEqual(
+        eventsOf(delivered).map((event) => event.id),
+        ["id-less-valid"],
+      );
     } finally {
       await closeCoreFollow(h.context.monitorId, h.deps);
     }
@@ -480,10 +519,26 @@ describe("core-follow bridge", () => {
       for (let i = 0; i < MAX_ACKED_IDS + 1; i += 1) {
         ids[i] = `ledger-${i}`;
       }
-      acknowledgeCoreFollow(h.context.monitorId, ids);
+      acknowledgeCoreFollow(
+        h.context.monitorId,
+        ids.map((id) => queued(h, id)),
+      );
       await flushAckWrites();
 
       assert.equal(coreFollowAckCount(h.context.monitorId), MAX_ACKED_IDS);
+      assert.equal(
+        coreFollowAckStatus(h.context.monitorId).pending,
+        MAX_ACKED_IDS,
+      );
+      assert.equal(coreFollowAckStatus(h.context.monitorId).evicted, 1);
+
+      h.child().note(`sourcefed-core: ack ${ids[0]}: 1 event(s) removed\n`);
+      assert.deepEqual(coreFollowAckStatus(h.context.monitorId), {
+        acked: 1,
+        pending: MAX_ACKED_IDS,
+        refused: {},
+        evicted: 1,
+      });
 
       // The oldest id fell off the bounded ledger, so its replay is delivered.
       h.child().line({ id: ids[0], kind: "timer.fired" });
@@ -494,6 +549,41 @@ describe("core-follow bridge", () => {
       );
     } finally {
       await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("a_re_evicted_id_is_still_counted_after_confirmation", async () => {
+    const cap = MAX_ACKED_IDS;
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("eviction-order", clock);
+    const id = h.context.monitorId;
+    const ids = Array.from({ length: 2 * cap }, (_, i) => `evict-${i}`);
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+      acknowledgeCoreFollow(
+        id,
+        ids.map((eventID) => queued(h, eventID)),
+      );
+      await flushAckWrites();
+      assert.equal(coreFollowAckStatus(id).evicted, cap);
+
+      for (const eventID of ids.slice(cap))
+        h.child().note(`sourcefed-core: ack ${eventID}: 1 event(s) removed\n`);
+      const before = coreFollowAckStatus(id).acked;
+      h.child().note(`sourcefed-core: ack ${ids[0]}: 1 event(s) removed\n`);
+      acknowledgeCoreFollow(id, [queued(h, ids[0])]);
+      await flushAckWrites();
+      const fresh = Array.from({ length: cap }, (_, i) => `fresh-${i}`);
+      acknowledgeCoreFollow(
+        id,
+        fresh.map((eventID) => queued(h, eventID)),
+      );
+      await flushAckWrites();
+      h.child().note(`sourcefed-core: ack ${ids[0]}: 1 event(s) removed\n`);
+      assert.equal(coreFollowAckStatus(id).acked - before, 2);
+    } finally {
+      await closeCoreFollow(id, h.deps);
     }
   });
 
@@ -512,7 +602,7 @@ describe("core-follow bridge", () => {
         [line.id],
       );
 
-      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, line.id)]);
       await flushAckWrites();
       assert.equal(coreFollowAckCount(h.context.monitorId), 1);
 
@@ -545,7 +635,7 @@ describe("core-follow bridge", () => {
         [line.id],
       );
 
-      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, line.id)]);
       await flushAckWrites();
       assert.equal(coreFollowAckCount(h.context.monitorId), 1);
 
@@ -626,14 +716,14 @@ describe("core-follow bridge", () => {
         [line.id],
       );
 
-      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, line.id)]);
       await flushAckWrites();
       assert.equal(coreFollowAckCount(h.context.monitorId), 1);
 
       h.child().note("sourcefed-core: ack reconfirm-1: 1 event(s) removed\n");
       assert.equal(coreFollowAckCount(h.context.monitorId), 0);
 
-      acknowledgeCoreFollow(h.context.monitorId, [line.id]);
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, line.id)]);
       await flushAckWrites();
       assert.equal(coreFollowAckCount(h.context.monitorId), 1);
 
@@ -710,6 +800,123 @@ describe("core-follow bridge", () => {
       if (savedBinary === undefined)
         delete process.env.SOURCEFED_CORE_FOLLOW_BIN;
       else process.env.SOURCEFED_CORE_FOLLOW_BIN = savedBinary;
+    }
+  });
+
+  test("raw_ids_with_colons_are_stripped_by_one_exact_prefix", () => {
+    assert.equal(
+      rawAckID("m:with:colon", "m:with:colon:timer:job:a:b"),
+      "timer:job:a:b",
+    );
+    assert.throws(
+      () => rawAckID("m", "m-x:timer:1"),
+      (error) =>
+        error instanceof CoreFollowAckIdError &&
+        error.name === "core-follow-ack-id-error" &&
+        error.reason === ACK_REFUSAL_PREFIX_MISMATCH,
+    );
+  });
+
+  test("malformed_acks_are_refused_by_name", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("malformed", clock);
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+
+      acknowledgeCoreFollow(h.context.monitorId, [
+        "wrong:id",
+        h.context.monitorId + ":",
+        h.context.monitorId + ":" + "x".repeat(MAX_ACK_ID_BYTES + 1),
+      ]);
+      await flushAckWrites();
+
+      assert.deepEqual(h.child().writes, []);
+      assert.deepEqual(coreFollowAckStatus(h.context.monitorId).refused, {
+        "core-ack-id-prefix-mismatch": 1,
+        "core-ack-id-empty": 1,
+        "core-ack-id-too-long": 1,
+      });
+
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, "valid-1")]);
+      await flushAckWrites();
+      assert.deepEqual(h.child().writes, ["ack valid-1\n"]);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("a_real_child_event_named_overflow_can_be_acked", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("overflow", clock);
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+
+      acknowledgeCoreFollow(h.context.monitorId, [queued(h, "overflow")]);
+      await flushAckWrites();
+      assert.deepEqual(h.child().writes, ["ack overflow\n"]);
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
+    }
+  });
+
+  test("ack_status_counts_and_saturates", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("status", clock);
+    const id = h.context.monitorId;
+    const line = { id: "status-1", kind: "timer.fired" };
+
+    try {
+      await pollCoreFollow(h.context, h.deps);
+      h.child().line(line);
+      await pollCoreFollow(h.context, h.deps);
+
+      acknowledgeCoreFollow(id, [queued(h, line.id)]);
+      await flushAckWrites();
+      assert.deepEqual(coreFollowAckStatus(id), {
+        acked: 0,
+        pending: 1,
+        refused: {},
+        evicted: 0,
+      });
+
+      h.child().note("sourcefed-core: ack status-1: 1 event(s) removed\n");
+      assert.deepEqual(coreFollowAckStatus(id), {
+        acked: 1,
+        pending: 0,
+        refused: {},
+        evicted: 0,
+      });
+
+      acknowledgeCoreFollow(id, [queued(h, line.id)]);
+      await flushAckWrites();
+      assert.deepEqual(coreFollowAckStatus(id), {
+        acked: 1,
+        pending: 1,
+        refused: {},
+        evicted: 0,
+      });
+
+      h.child().note("sourcefed-core: ack status-1: 0 event(s) removed\n");
+      assert.deepEqual(coreFollowAckStatus(id), {
+        acked: 1,
+        pending: 0,
+        refused: {},
+        evicted: 0,
+      });
+
+      assert.equal(saturatingAckCount(0), 1);
+      assert.equal(
+        saturatingAckCount(MAX_ACK_STATUS_COUNT - 1),
+        MAX_ACK_STATUS_COUNT,
+      );
+      assert.equal(
+        saturatingAckCount(MAX_ACK_STATUS_COUNT),
+        MAX_ACK_STATUS_COUNT,
+      );
+    } finally {
+      await closeCoreFollow(h.context.monitorId, h.deps);
     }
   });
 });

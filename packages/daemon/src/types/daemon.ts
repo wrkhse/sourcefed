@@ -65,6 +65,8 @@ export type MonitorView = {
   unresponsive: boolean;
   lastPolledAt?: string;
   webhookHeartbeatAt?: string;
+  /** Small fixed-shape JSON supplied by the source's optional status hook; absent when the source has none. */
+  sourceStatus?: Record<string, unknown> | undefined;
 };
 
 export type LogEntryView = {

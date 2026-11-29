@@ -59,6 +59,9 @@ export type SourceDefinition<T extends MonitorSource> = {
   readonly icon?: string;
   /** How often a new monitor of this source polls, in seconds, when the caller names no interval. */
   readonly defaultPollIntervalSec?: number;
+  /** Small, fixed-shape JSON a source exposes on monitor status; absent when the
+   * source has no hook. */
+  readonly status?: (monitorID: string) => Record<string, unknown> | undefined;
   /** A webhook that only wakes the monitor for an early poll; the poll stays the source of truth. */
   readonly wake?: MonitorWake<T>;
   /** A webhook that delivers events itself, beside the poll; the daemon routes and retries them as core's do. */
@@ -106,6 +109,9 @@ class PluginMonitor<T extends MonitorSource> extends Monitor<T> {
   declare readonly wake?: MonitorWake<T>;
   declare readonly webhook?: WebhookMonitor<T>;
   declare readonly defaultPollIntervalSec?: number;
+  declare readonly status?: (
+    monitorID: string,
+  ) => Record<string, unknown> | undefined;
 
   constructor(
     private readonly definition: SourceDefinition<T>,
@@ -123,6 +129,7 @@ class PluginMonitor<T extends MonitorSource> extends Monitor<T> {
     if (definition.wake) this.wake = definition.wake;
     if (definition.defaultPollIntervalSec !== undefined)
       this.defaultPollIntervalSec = definition.defaultPollIntervalSec;
+    if (definition.status) this.status = definition.status;
 
     // The host's clock is closed over `verify` and `parse`, so core's WebhookMonitor calls them as it always has.
     const webhook = definition.webhook;

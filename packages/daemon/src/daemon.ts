@@ -279,7 +279,10 @@ export class SourcefedDaemon {
     await this.queue.acknowledge(target, eventIDs);
 
     const ackedByMonitor = new Map<string, string[]>();
+    // The flag marks the daemon's own overflow marker from recordOverflow:
+    // it leaves the queue but is never forwarded as an ack.
     for (const event of acked) {
+      if (event.synthetic) continue;
       const ids = ackedByMonitor.get(event.monitorID) ?? [];
       ids.push(event.id);
       ackedByMonitor.set(event.monitorID, ids);
@@ -560,6 +563,7 @@ export function monitorView(monitor: MonitorRecord): MonitorView {
       monitor.cursors.__lastPolledAt ?? monitor.cursors.__lastAttemptAt,
     ),
     webhookHeartbeatAt: cursorTime(monitor.cursors.__webhookHeartbeatAt),
+    sourceStatus: definition.status?.(monitor.id),
   };
 }
 

@@ -30,7 +30,7 @@ flowchart LR
     Queue -->|"subscribe"| OC["OpenCodeBridge"]
     OC -->|"session.synthetic"| Session["agent session"]
     Session -->|"delivery, then acknowledgeEvents"| Bridge
-    Bridge -->|"ack id on stdin"| Timer
+    Bridge -->|"ack raw event id on stdin"| Timer
 ```
 
 ## What it builds
@@ -159,8 +159,21 @@ keyed by monitor id, `--max-polls 65535`, `--event-before-socket <PATH>`
 and `--event-before-plugin <NAME>`. Stdout lines become `MonitorEvent`s
 through the runtime sink, the queue and the subscription path, which delivers
 them with `session.synthetic`. `acknowledgeEvents` calls a registered
-callback after delivery, and the bridge writes `ack <id>\n` on stdin only
-then.
+callback after delivery, and the bridge writes to stdin only then.
+
+Queued ids are `<monitor.id>:<raw event id>`. The bridge removes exactly one
+`<monitor.id>:` prefix and writes the raw child id as `ack <raw event id>\n`.
+Both monitor ids and raw ids may contain `:`, so the boundary is an exact
+one-prefix removal, not a split. The bridge refuses an id with a named reason
+when the exact prefix is absent, when the raw remainder is empty, or when it
+exceeds `MAX_ACK_ID_BYTES = 256`. The daemon filters its synthetic `overflow`
+marker before it forwards acks. The queue flags the marker
+`synthetic: true` when it records it, and the daemon filters acks on that flag
+alone, so the marker leaves the queue and is never written to the child. A real
+source or child event with kind `overflow`, even with the raw id `overflow`, is
+still forwarded and acked. A child line with no id or an empty id is a protocol
+violation, because the Rust `Event` requires a non-empty id of 1 to 256 bytes;
+`parseCoreLine` rejects it as `core-ack-id-missing` with no delivery.
 
 The bridge checks the job against the same 128-byte cap at
 `monitor.create` and returns `core-follow-job-too-long`; a test asserts a
@@ -214,8 +227,11 @@ Bounds, all named in one place:
   `--job` at 128 bytes, so the id is at most 165 bytes even with a
   nanosecond timestamp; the 256-byte ack cap is a backstop for a corrupt
   child. An over-cap id is refused at intake as `core-ack-id-too-long` with
-  no delivery, and `ack <id>\n` is at most 261 bytes, within Rust's
-  512-byte stdin cap.
+  no delivery, and `ack <raw event id>\n` is at most 261 bytes, within Rust's
+  512-byte stdin cap. The byte cap is checked on the raw remainder after the
+  prefix is removed, and an empty remainder is refused. The four refusal
+  reasons are `core-ack-id-prefix-mismatch`, `core-ack-id-too-long`,
+  `core-ack-id-empty` and `core-ack-id-missing`.
 - **Child deadline:** `CORE_FOLLOW_IDLE_MS = 2 * every * 1000 + CORE_FOLLOW_MARGIN_MS`,
   with `CORE_FOLLOW_MARGIN_MS = 30_000`; two periods cover the fixture's
   alternate drop, and the margin covers scheduling jitter. The limit derives
@@ -236,9 +252,30 @@ Bounds, all named in one place:
   days cannot stop the source. At the limit, `core-follow-restart-limit`
   appears in `MonitorView.detail` from the source's `detail()`,
   visible through `monitor.status`, and in the log.
-- **Ack framing:** one line `ack <event-id>\n` per delivered id, serialized,
-  written only after `acknowledgeEvents`; `stop\n` on shutdown. No
-  ack is written on stdout, at startup, or before delivery.
+- **Ack framing:** the written line is `ack <raw event id>\n`, one per
+  delivered event, serialized, only after `acknowledgeEvents`; `stop\n` on
+  shutdown. No ack is written on stdout, at startup, or before delivery.
+- **Ack confirmation status:** a source may expose an optional generic status
+  hook. The core-follow source's hook returns exactly
+  `{ acked: number; pending: number; refused: Record<string, number>;
+  evicted: number }`. `monitorView` renders any source's hook result under the
+  single generic `MonitorView.sourceStatus` field, absent when the source has
+  no hook, so the daemon has no source-specific branch. A hook must return
+  small, fixed-shape JSON.
+  `acked` counts acks the child confirmed with
+  `sourcefed-core: ack <id>: N event(s) removed` where N is at least 1; the
+  child also prints the line when 0 events were removed, and that does not
+  count. `pending` counts acks forwarded but not yet confirmed; `refused`
+  counts refusals by named reason; `evicted` counts acks dropped from the
+  bounded pending ledger when it holds `MAX_ACKED_IDS = 1000` entries.
+  `acked`, `evicted` and each `refused` value are plain integers that
+  saturate at `MAX_ACK_STATUS_COUNT = 1_000_000`; `pending` never exceeds
+  `MAX_ACKED_IDS`. Only `core-follow` monitors carry the field today, and it
+  is developer-facing until cutover. The `monitor.status` RPC returns it in
+  `result.monitor.sourceStatus`, and `sourcefed monitor status --id
+  <MONITOR_ID>` prints it as JSON. A confirmed delivery reads
+  `{"acked": 1, "pending": 0, "refused": {}, "evicted": 0}`. These fields are
+  the observable for ack delivery through `monitor.status`.
 
 The TypeScript side holds no verdict logic: it never imports tack wire types,
 never opens the tack socket and never parses an `eventBefore` outcome. The
@@ -249,8 +286,8 @@ added.
 child and a fake `session.synthetic`:
 
 - `an_ack_waits_for_delivery` asserts the delivery callback resolves before
-  `ack <id>` appears on stdin, and that withholding the ack replays the same
-  line on the next child run.
+  `ack <raw event id>` appears on stdin, and that withholding the ack replays
+  the same line on the next child run.
 - `a_replayed_unacked_event_is_delivered_again` asserts the replay reaches
   the session, while a replay of an acked id is consumed and acked again.
 - `an_over_long_line_and_an_oversized_id_are_rejected_by_name` asserts
@@ -269,6 +306,47 @@ child and a fake `session.synthetic`:
 - `core_follow_is_absent_until_configured` asserts `SOURCE_TYPES` and the
   `monitor_create` schema omit the source with no binary config, and that a
   create attempt names `core-follow-not-configured`.
+- `a_daemon_ack_removes_exactly_one_child_event_and_confirms` drives
+  `createQueuedMonitorEvent` through `SourcefedDaemon.acknowledgeEvents` and
+  asserts the exact one-event-removed note and no child queue entry. Through
+  `monitor.status`, `sourceStatus` reads
+  `{ acked: 0, pending: 1, refused: {}, evicted: 0 }` and then
+  `{ acked: 1, pending: 0, refused: {}, evicted: 0 }`.
+- `a_synthetic_overflow_ack_is_never_forwarded_to_the_child` asserts the
+  daemon removes its synthetic `overflow` event from the queue by its
+  `synthetic` flag, writes no ack line for it and records no refusal.
+- `a_real_child_event_named_overflow_can_be_acked` asserts a child event
+  with the raw id `overflow` is forwarded as `ack overflow` and confirmed.
+- The real queue overflow test gives an `InMemoryMonitorEventQueue` an
+  explicit limit of 2, which triggers the real `recordOverflow` path. It
+  asserts the synthetic marker is not forwarded to the child and a surviving
+  event is acked normally.
+- `a_real_overflow_event_survives_a_queue_overflow_and_is_acked` queues a
+  real event whose kind and raw id are both `overflow`, triggers a real queue
+  overflow, and asserts that event keeps its payload, stays unflagged, the
+  daemon marker takes a distinct id, and the real event's ack is still
+  forwarded to the child.
+- `an_id_less_child_line_is_refused_by_name` asserts a child line with no id
+  and one with an empty id are each rejected by `parseCoreLine` as
+  `core-ack-id-missing`, with no delivery and a counted refusal.
+- `a_replay_after_confirmation_moves_through_pending_again` asserts an id
+  replayed after its confirmation is forwarded again, reads `pending: 1`
+  and then confirms.
+- `raw_ids_with_colons_are_stripped_by_one_exact_prefix` asserts monitor ids
+  and raw ids containing `:` yield the exact raw id.
+- `malformed_acks_are_refused_by_name` asserts a missing prefix, an empty raw
+  remainder and an over-cap raw remainder write nothing and count under
+  `core-ack-id-prefix-mismatch`, `core-ack-id-empty` and
+  `core-ack-id-too-long`.
+- `ack_status_counts_and_saturates` asserts `acked`, `pending`, `refused`
+  and `evicted` move as described, that the pending ledger evicts its oldest
+  entry at `MAX_ACKED_IDS`, and that `acked`, `evicted` and each refused
+  value stop at `MAX_ACK_STATUS_COUNT`.
+- `a_real_child_event_with_kind_and_id_overflow_is_still_acked` asserts a real
+  child event with kind `overflow` and raw id `overflow` is forwarded and acked.
+- `an_ack_ledger_is_bounded_at_the_rust_pending_cap` also asserts a
+  confirmation for an evicted id increments `acked` to 1, while `pending`
+  stays at `MAX_ACKED_IDS` and `evicted` is 1.
 
 `scripts/integration/core-follow.test.mjs` runs the real built
 `sourcefed-core` binary under the bridge with the existing fake tack socket.
@@ -285,9 +363,19 @@ denied, nextest, doc tests and the docs build on the final tree; mutation
 testing covers the changed Rust files. Real Unix sockets in the existing
 framed-client harness provide the daemon boundary. The Check workflow runs
 `npm run check`, the format gate and the TypeScript integration tests,
-including the real-binary boundary test. Demo A in [chauffeur#92][issue] is the
-joint proof: a real Timer event crosses this bridge into a real OpenCode
-session.
+including the real-binary boundary test, which keeps main's restart scenario
+unchanged. The exact `sourceStatus` `acked: 1` / `pending: 0` proof and the
+real-path raw-id ack test live in the provider and daemon unit tests. The
+strengthened fresh-delivery-after-restart assertion is tracked in issue
+[#173][restart]. Demo A in [chauffeur#92][issue] is the joint proof: a real
+Timer event crosses this bridge into a real OpenCode session.
+
+## Cutover prerequisites
+
+No silent drop path reaches users at cutover: each drop has a named reason, a
+saturating `sourceStatus` count and a bounded log line. Issue [#174][drops]
+tracks it. The queue's dedupe of reprinted ids is correct behaviour and still
+gets a visible reason.
 
 ## Decided
 
@@ -302,6 +390,8 @@ session.
 | Failure policy | A filter failure keeps the event with a named reason, as [P3][p3] records                              | supervisor | 2026-11-28 |
 | Surface        | `core-follow` registers only with `SOURCEFED_CORE_FOLLOW_BIN`; no guide or skills entry before cutover | manager    | 2026-11-28 |
 | Seen-check     | `store.is_seen` before `decide_before` so a replayed id makes no hook call                             | manager    | 2026-11-29 |
+| Ack id         | Strip one exact `<monitor.id>:` prefix so the child gets the raw id; refusals are named                | manager    | 2026-11-29 |
+| Ack status     | Bounded counts from an optional source status hook, shown as `MonitorView.sourceStatus`                | manager    | 2026-11-29 |
 
 P5 leaves no open question: `core-follow` is a provider package in
 `SOURCE_MAP` that shares the daemon's queue, target and delivery paths.
@@ -309,3 +399,5 @@ P5 leaves no open question: `core-follow` is a provider package in
 [issue]: https://github.com/wrkhse/chauffeur/issues/92
 [p3]: p3-framed-client.md
 [rfc]: https://github.com/wrkhse/sourcefed/issues/56
+[drops]: https://github.com/wrkhse/sourcefed/issues/174
+[restart]: https://github.com/wrkhse/sourcefed/issues/173
