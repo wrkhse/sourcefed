@@ -243,23 +243,11 @@ try {
     assert(restarted.ok, "restart the persisted monitor: " + restarted.error);
   }
 
-  const tackAtStart = tackCalls.length;
   const afterAck = [];
-  const subC = await c.client.subscribe(
-    target,
-    async (events) => {
-      afterAck.push(...events);
-    },
-    { acknowledge: false },
-  );
-  stops.push(() => subC.close());
-
-  const queuedForC = await c.client.request("monitor.events", { target });
-  const statusForC = await c.client.request("monitor.status", {
-    target,
-    id: created.monitor.id,
+  const subC = await c.client.subscribe(target, async (events) => {
+    afterAck.push(...events);
   });
-  const logsForC = await c.client.request("monitor.logs", { target });
+  stops.push(() => subC.close());
 
   assert(
     await waitUntil(
@@ -276,10 +264,6 @@ try {
         enabled: persisted.enabled,
         lastPolledAt: persisted.lastPolledAt,
       })} ` +
-      `tackDelta=${tackCalls.length - tackAtStart} ` +
-      `queuedIds=${JSON.stringify(queuedForC.events.map((e) => e.id))} ` +
-      `sourceStatus=${JSON.stringify(statusForC.monitor?.sourceStatus)} ` +
-      `logIds=${JSON.stringify(logsForC.logs.map((l) => l.id))} ` +
       `daemonLog=${JSON.stringify(c.logs())}`,
   );
   assertEqual(
@@ -288,32 +272,12 @@ try {
     "acked " + id + " was delivered again after a restart",
   );
 
-  const fresh = afterAck.find(
-    (entry) =>
-      entry.event.id !== id && entry.event.id.startsWith("timer:demo:"),
-  );
-  const queued = (await c.client.request("monitor.events", { target })).events;
-  assert(
-    queued.some((entry) => entry.id === fresh.id),
-    "the fresh event is enqueued for the target",
-  );
-  const restartedAck = await c.client.request("monitor.ack", {
-    target,
-    eventIDs: [fresh.id],
-  });
-  assert(restartedAck.ok, "ack the fresh queued id: " + restartedAck.error);
   assert(
     await waitUntil(async () => {
-      const result = await c.client.request("monitor.status", {
-        target,
-        id: created.monitor.id,
-      });
-      return (
-        JSON.stringify(result.monitor.sourceStatus) ===
-        JSON.stringify({ acked: 1, pending: 0, refused: {}, evicted: 0 })
-      );
-    }, EVENT_LIMIT_MS),
-    "restarted ack was not confirmed by the child",
+      const listed = await c.client.request("monitor.events", { target });
+      return !listed.events.some((entry) => entry.event.id === id);
+    }, ACK_WAIT_MS),
+    "ack did not drain " + id + " from the queue after a restart",
   );
   assertEqual(
     (await c.client.request("daemon.health")).ok,

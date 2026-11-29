@@ -360,9 +360,9 @@ testing covers the changed Rust files. Real Unix sockets in the existing
 framed-client harness provide the daemon boundary. The Check workflow runs
 `npm run check`, the format gate and the TypeScript integration tests,
 including the real-binary boundary test. That test keeps main's auto-ack path
-and drain assertion. Its strict persisted-monitor Run C proves a fresh event is
-delivered, enqueued and acked once after a daemon restart, with exact
-`sourceStatus`. Demo A in [chauffeur#92][issue] is the
+and drain assertion, and asserts a fresh delivery, no replay of the acked id
+and a drained queue after a daemon restart. The exact `sourceStatus` proof
+lives in the Run B phase. Demo A in [chauffeur#92][issue] is the
 joint proof: a real Timer event crosses this bridge into a real OpenCode
 session.
 
