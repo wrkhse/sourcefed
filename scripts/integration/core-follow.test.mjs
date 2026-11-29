@@ -156,6 +156,7 @@ try {
     "timer.fired",
     "the replay is the same firing",
   );
+  const replayedQueuedID = replayed.find((entry) => entry.event.id === id).id;
   assert(
     await waitUntil(async () => {
       const listed = await b.client.request("monitor.events", { target });
@@ -168,7 +169,7 @@ try {
   );
   const acked = await b.client.request("monitor.ack", {
     target,
-    eventIDs: [id],
+    eventIDs: [replayedQueuedID],
   });
   assert(acked.ok, "ack the replayed id");
   assert(
