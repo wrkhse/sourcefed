@@ -31,6 +31,31 @@ const FOLLOW_COMPLETE = "sourcefed-core: follow-complete";
 const REAP_GRACE_MS = 2000;
 const ACK_CONFIRMED = /^sourcefed-core: ack (.+?): \d+ event\(s\) removed$/;
 
+export class CoreFollowBinaryNotConfiguredError extends Error {
+  constructor() {
+    super("SOURCEFED_CORE_FOLLOW_BIN is not configured");
+    this.name = "core-follow-binary-not-configured";
+  }
+}
+
+export class CoreFollowBinaryNotAbsoluteError extends Error {
+  constructor(value: string) {
+    super(
+      "SOURCEFED_CORE_FOLLOW_BIN must be an absolute path, got " +
+        JSON.stringify(value),
+    );
+    this.name = "core-follow-binary-not-absolute";
+  }
+}
+
+export function coreFollowBinary(): string {
+  const binary = process.env.SOURCEFED_CORE_FOLLOW_BIN;
+  if (!binary) throw new CoreFollowBinaryNotConfiguredError();
+  if (!path.isAbsolute(binary))
+    throw new CoreFollowBinaryNotAbsoluteError(binary);
+  return binary;
+}
+
 /** The parts of the child boundary a test can replace. */
 export type CoreFollowDeps = {
   spawn?: typeof spawn;
@@ -412,11 +437,11 @@ function spawnChild(runner: Runner, deps: ResolvedDeps): void {
     args.push("--event-before-plugin", plugin);
   }
 
-  const child = deps.spawn(
-    process.env.SOURCEFED_CORE_FOLLOW_BIN ?? "sourcefed-core",
-    args,
-    { detached: true, stdio: "pipe", env: process.env },
-  ) as unknown as FollowChild;
+  const child = deps.spawn(coreFollowBinary(), args, {
+    detached: true,
+    stdio: "pipe",
+    env: process.env,
+  }) as unknown as FollowChild;
   runner.child = child;
   // An EPIPE after the child dies must not become an unhandled error event.
   if (child.stdin && typeof child.stdin.on === "function")
@@ -493,6 +518,7 @@ export async function pollCoreFollow(
   deps: CoreFollowDeps = {},
 ): Promise<SourcePollResult> {
   if (isClosed(context.monitorId)) return { deferred: true };
+  coreFollowBinary();
   const resolved = resolveDeps(deps);
   const runners = registry();
   let runner = runners.get(context.monitorId);

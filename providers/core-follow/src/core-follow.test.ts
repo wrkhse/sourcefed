@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import type { SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { describe, test } from "node:test";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
 import {
   clearClosed,
   closedMonitorCount,
@@ -19,6 +21,8 @@ import {
   BACKOFF_MS,
   closeCoreFollow,
   coreFollowAckCount,
+  CoreFollowBinaryNotAbsoluteError,
+  CoreFollowBinaryNotConfiguredError,
   coreFollowIdleMs,
   coreFollowRefusalsFor,
   coreFollowRunnerIds,
@@ -30,6 +34,8 @@ import {
   type CoreFollowDeps,
 } from "./poll.ts";
 import type { CoreFollowSource } from "./schema.ts";
+
+let savedBinary: string | undefined;
 
 function eventsOf(result: SourcePollResult): MonitorEvent[] {
   if ("events" in result) return result.events;
@@ -152,6 +158,19 @@ function harness(job: string, clock: { now: Date }): Harness {
 }
 
 describe("core-follow bridge", () => {
+  before(() => {
+    savedBinary = process.env.SOURCEFED_CORE_FOLLOW_BIN;
+    process.env.SOURCEFED_CORE_FOLLOW_BIN = path.join(
+      os.tmpdir(),
+      "sourcefed-core",
+    );
+  });
+
+  after(() => {
+    if (savedBinary === undefined) delete process.env.SOURCEFED_CORE_FOLLOW_BIN;
+    else process.env.SOURCEFED_CORE_FOLLOW_BIN = savedBinary;
+  });
+
   test("an_ack_waits_for_delivery", async () => {
     const clock = { now: new Date("2026-11-29T00:00:00Z") };
     const h = harness("ack", clock);
@@ -647,6 +666,50 @@ describe("core-follow bridge", () => {
       for (const id of ids) {
         clearClosed(id);
       }
+    }
+  });
+
+  test("a_missing_binary_is_a_named_error_not_a_path_lookup", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("no-binary", clock);
+    const savedBinary = process.env.SOURCEFED_CORE_FOLLOW_BIN;
+    delete process.env.SOURCEFED_CORE_FOLLOW_BIN;
+
+    try {
+      await assert.rejects(
+        pollCoreFollow(h.context, h.deps),
+        (error) =>
+          error instanceof CoreFollowBinaryNotConfiguredError &&
+          error.name === "core-follow-binary-not-configured",
+      );
+      assert.equal(h.calls.length, 0);
+      assert.equal(coreFollowRunnerIds().includes(h.context.monitorId), false);
+    } finally {
+      if (savedBinary === undefined)
+        delete process.env.SOURCEFED_CORE_FOLLOW_BIN;
+      else process.env.SOURCEFED_CORE_FOLLOW_BIN = savedBinary;
+    }
+  });
+
+  test("a_bare_binary_name_is_rejected_by_name_without_a_spawn", async () => {
+    const clock = { now: new Date("2026-11-29T00:00:00Z") };
+    const h = harness("bare-binary", clock);
+    const savedBinary = process.env.SOURCEFED_CORE_FOLLOW_BIN;
+    process.env.SOURCEFED_CORE_FOLLOW_BIN = "sourcefed-core";
+
+    try {
+      await assert.rejects(
+        pollCoreFollow(h.context, h.deps),
+        (error) =>
+          error instanceof CoreFollowBinaryNotAbsoluteError &&
+          error.name === "core-follow-binary-not-absolute" &&
+          String(error.message).includes("sourcefed-core"),
+      );
+      assert.equal(h.calls.length, 0);
+    } finally {
+      if (savedBinary === undefined)
+        delete process.env.SOURCEFED_CORE_FOLLOW_BIN;
+      else process.env.SOURCEFED_CORE_FOLLOW_BIN = savedBinary;
     }
   });
 });
