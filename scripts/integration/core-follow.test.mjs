@@ -188,25 +188,21 @@ try {
 
   // Run C: the acknowledged id is consumed, not delivered again.
   const c = await start("core-follow-c");
-  const stopped = await c.client.request("monitor.stop", {
-    target,
-    id: created.monitor.id,
-  });
-  assert(
-    stopped.ok,
-    "stop the persisted core-follow monitor: " + stopped.error,
+  const listed = await c.client.request("monitor.list", { target });
+  const persisted = listed.monitors.find(
+    (monitor) => monitor.id === created.monitor.id,
   );
-  const newMonitor = await c.client.request("monitor.create", {
-    target,
-    name: "core follow c",
-    sourceType: "core-follow",
-    job: "demo",
-    every: "1",
-  });
   assert(
-    newMonitor.ok,
-    "create fresh core-follow monitor: " + newMonitor.error,
+    persisted,
+    "the persisted core-follow monitor is listed after restart",
   );
+  if (persisted.enabled === false) {
+    const restarted = await c.client.request("monitor.start", {
+      target,
+      id: persisted.id,
+    });
+    assert(restarted.ok, "start the persisted monitor: " + restarted.error);
+  }
   const afterAck = [];
   const subC = await c.client.subscribe(target, async (events) => {
     afterAck.push(...events);
@@ -215,7 +211,7 @@ try {
 
   const ackStatus = await c.client.request("monitor.status", {
     target,
-    id: newMonitor.monitor.id,
+    id: persisted.id,
   });
   assert(
     await waitUntil(
@@ -229,11 +225,18 @@ try {
     `no fresh timer:demo event after the ack (the child is not firing): ` +
       `delivered ids=${JSON.stringify(afterAck.map((entry) => entry.event.id))}; ` +
       `sourceStatus=${JSON.stringify(ackStatus.monitor.sourceStatus)}; ` +
-      `newMonitor=${JSON.stringify({
-        id: newMonitor.monitor.id,
-        enabled: newMonitor.monitor.enabled,
-        describe: newMonitor.monitor.describe,
-      })}`,
+      `persisted=${JSON.stringify({
+        id: persisted.id,
+        enabled: persisted.enabled,
+        lastPolledAt: persisted.lastPolledAt,
+        describe: persisted.describe,
+      })}; ` +
+      `tackCalls=${tackCalls.length}; ` +
+      `demoTackCalls=${
+        tackCalls.filter((call) =>
+          String(call.request?.call?.input?.id ?? "").includes("demo"),
+        ).length
+      }`,
   );
   assertEqual(
     afterAck.some((entry) => entry.event.id === id),

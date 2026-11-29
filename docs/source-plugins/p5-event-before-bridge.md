@@ -167,9 +167,11 @@ Both monitor ids and raw ids may contain `:`, so the boundary is an exact
 one-prefix removal, not a split. The bridge refuses an id with a named reason
 when the exact prefix is absent, when the raw remainder is empty, or when it
 exceeds `MAX_ACK_ID_BYTES = 256`. The daemon filters its synthetic `overflow`
-event by event kind before it forwards acks, so that event leaves the queue and
-is never written to the child; a real child event with the raw id `overflow` is
-still acked. A child line with no id or an empty id is a protocol violation,
+event before it forwards acks, so that event leaves the queue and is never
+written to the child. It identifies the marker by the exact synthetic triple:
+kind `overflow`, queued id `<monitorID>:overflow` and inner id `overflow`,
+never by kind alone. A real source event whose kind is `overflow` is still
+acked, as is a real child event with the raw id `overflow`. A child line with no id or an empty id is a protocol violation,
 because the Rust `Event` requires a non-empty id of 1 to 256 bytes;
 `parseCoreLine` rejects it as `core-ack-id-missing` with no delivery.
 
@@ -311,13 +313,15 @@ child and a fake `session.synthetic`:
   `{ acked: 0, pending: 1, refused: {}, evicted: 0 }` and then
   `{ acked: 1, pending: 0, refused: {}, evicted: 0 }`.
 - `a_synthetic_overflow_ack_is_never_forwarded_to_the_child` asserts the
-  daemon removes its synthetic `overflow` event from the queue by event kind,
-  writes no ack line for it and records no refusal.
+  daemon removes its synthetic `overflow` event from the queue by its exact
+  synthetic triple, writes no ack line for it and records no refusal.
 - `a_real_child_event_named_overflow_can_be_acked` asserts a child event
   with the raw id `overflow` is forwarded as `ack overflow` and confirmed.
-- The real queue overflow path pushes past `TARGET_QUEUE_LIMIT` through the
-  daemon queue and asserts the synthetic event is dropped without a child
-  write while the surviving child events still ack.
+- The real queue overflow test gives an `InMemoryMonitorEventQueue` an
+  explicit limit of 2, which triggers the daemon's real `recordOverflow`
+  path. It asserts the synthetic marker is not forwarded to the child, a
+  surviving event is acked normally, and a child event whose kind is
+  `overflow` but whose id is normal is acked normally.
 - `an_id_less_child_line_is_refused_by_name` asserts a child line with no id
   and one with an empty id are each rejected by `parseCoreLine` as
   `core-ack-id-missing`, with no delivery and a counted refusal.

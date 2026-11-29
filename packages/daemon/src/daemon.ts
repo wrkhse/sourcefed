@@ -279,12 +279,15 @@ export class SourcefedDaemon {
     await this.queue.acknowledge(target, eventIDs);
 
     const ackedByMonitor = new Map<string, string[]>();
-    // The overflow marker is daemon-side, not a child event: it leaves the
-    // queue but is never forwarded as an ack. A bare "overflow" cannot be a real
-    // sourcefed-core follow id: rust/crates/core/src/event.rs derives ids as
-    // <source>:<key>:<at> with a colon-bearing key, so it is a daemon marker.
+    // recordOverflow's synthetic marker is daemon-side, not a source event kind:
+    // it leaves the queue but is never forwarded as an ack.
     for (const event of acked) {
-      if (event.event.kind === "overflow") continue;
+      if (
+        event.event.kind === "overflow" &&
+        event.id === `${event.monitorID}:overflow` &&
+        event.event.id === "overflow"
+      )
+        continue;
       const ids = ackedByMonitor.get(event.monitorID) ?? [];
       ids.push(event.id);
       ackedByMonitor.set(event.monitorID, ids);

@@ -214,6 +214,46 @@ describe("core-follow ack through the daemon", () => {
     }
   });
 
+  test("a_child_event_with_kind_overflow_is_still_acked", async () => {
+    const { monitor, queue, daemon, child, deps, context } =
+      makeHarness("overflow-kind");
+    const event: MonitorEvent = {
+      source: monitor.source,
+      kind: "overflow",
+      id: "real-overflow-kind-1",
+      at: FIXED_AT,
+      summary: "real child event whose kind is overflow",
+      actionable: true,
+    };
+
+    try {
+      await pollCoreFollow(context, deps);
+
+      const queued = await queue.enqueue({ monitor, event });
+      assert.equal(queued.id, `${monitor.id}:${event.id}`);
+
+      child.line(event);
+      await daemon.acknowledgeEvents(monitor.target, [queued.id]);
+      await flushAckWrites();
+
+      assert.deepEqual(child.writes, [`ack real-overflow-kind-1\n`]);
+
+      const status = (await dispatchDaemonRequest(daemon, "monitor.status", {
+        target: monitor.target,
+        id: monitor.id,
+      })) as { ok: boolean; monitor?: MonitorView };
+      assert.equal(status.ok, true);
+      assert.deepEqual(status.monitor?.sourceStatus, {
+        acked: 1,
+        pending: 0,
+        refused: {},
+        evicted: 0,
+      });
+    } finally {
+      await closeCoreFollow(monitor.id, deps);
+    }
+  });
+
   test("a_synthetic_overflow_ack_is_never_forwarded_to_the_child", async () => {
     const { monitor, queue, daemon, child, deps, context } = makeHarness(
       "overflow",
@@ -263,6 +303,18 @@ describe("core-follow ack through the daemon", () => {
         refused: {},
         evicted: 0,
       });
+
+      const surviving = (await queue.read(monitor.target)).filter(
+        (entry) => entry.event.kind !== "overflow",
+      );
+      const real = surviving[0];
+      assert(real);
+      assert.notEqual(real.event.id, undefined);
+
+      await daemon.acknowledgeEvents(monitor.target, [real.id]);
+      await flushAckWrites();
+
+      assert.deepEqual(child.writes, [`ack ${real.event.id}\n`]);
     } finally {
       await closeCoreFollow(monitor.id, deps);
     }
