@@ -1,0 +1,24 @@
+{
+  "files": [
+    {
+      "path": ".github/workflows/check.yml",
+      "sha": "796f397f39b95e7c676b00274a130994aa90629b"
+    },
+    {
+      "path": ".github/scripts/guard-review-inputs.sh",
+      "sha": "c066073e16a420c0bc171dc1926a6f210e616482"
+    },
+    {
+      "path": ".github/scripts/review-prompt.txt",
+      "sha": "61125896cc170b27c7f8712f694d6c83a91ec22d"
+    },
+    {
+      "path": ".github/scripts/test-review-input-guard.sh",
+      "sha": "54d37c6fc02cb19f9db8a7b7561313502fec16be"
+    },
+    {
+      "path": ".github/scripts/gate-structure-verify.rb",
+      "sha": "e149f0e0931ad2e4f4fbe0ee5f38cf1b69168412"
+    }
+  ]
+}

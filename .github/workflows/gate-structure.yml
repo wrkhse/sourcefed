@@ -1,0 +1,93 @@
+name: gate-structure
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  checks: write
+  pull-requests: read
+
+concurrency:
+  group: gate-structure-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify structure and post gate-structure
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          work="$RUNNER_TEMP/gate-structure"
+          mkdir -p "$work"
+          reason=""
+
+          fail() {
+            printf '::error::%s\n' "$1"
+            if [ -z "$reason" ]; then reason="$1"; fi
+          }
+
+          if ! gh api "repos/$REPO/pulls/$PR_NUMBER" > "$work/pr.json" 2>"$work/pr.err"; then
+            fail "api-failure: could not read pull request $PR_NUMBER"
+          fi
+          body_hash=""
+          if [ -s "$work/pr.json" ]; then
+            body_hash=$(jq -r '.body // ""' "$work/pr.json" | sha256sum | cut -d' ' -f1) || fail "api-failure: could not hash the pull request body"
+          fi
+
+          fetch() {
+            local sha="$1" path="$2" dest="$3"
+            if ! gh api -H 'Accept: application/vnd.github.raw+json' "repos/$REPO/contents/$path?ref=$sha" > "$dest" 2>/dev/null; then
+              fail "missing-file: $path at $sha"
+              return 1
+            fi
+            if [ ! -s "$dest" ]; then
+              fail "missing-file: $path at $sha is empty"
+              return 1
+            fi
+            return 0
+          }
+
+          fetch "$HEAD_SHA" ".github/workflows/check.yml" "$work/head-check.yml" || true
+          fetch "$BASE_SHA" ".github/workflows/check.yml" "$work/base-check.yml" || true
+          fetch "$HEAD_SHA" ".github/scripts/guard-review-inputs.sh" "$work/head-guard.sh" || true
+          fetch "$BASE_SHA" ".github/scripts/guard-review-inputs.sh" "$work/base-guard.sh" || true
+          fetch "$BASE_SHA" ".github/scripts/gate-structure-verify.rb" "$work/verify.rb" || true
+
+          verifier_output=""
+          if [ -s "$work/verify.rb" ] && [ -s "$work/head-check.yml" ] && [ -s "$work/base-check.yml" ] && [ -s "$work/base-guard.sh" ]; then
+            verifier_output=$(HEAD_WORKFLOW="$work/head-check.yml" BASE_WORKFLOW="$work/base-check.yml" HEAD_GUARD="$work/head-guard.sh" BASE_GUARD="$work/base-guard.sh" HEAD_SHA="$HEAD_SHA" BASE_SHA="$BASE_SHA" HEAD_REPO="$HEAD_REPO" BASE_REPO="$BASE_REPO" ruby "$work/verify.rb" 2>&1)
+            status=$?
+            printf '%s\n' "$verifier_output"
+            if [ "$status" -ne 0 ]; then
+              named=$(printf '%s\n' "$verifier_output" | rg -m1 '^FAIL ' || true)
+              if [ -z "$named" ]; then named="verifier-error: exit $status"; fi
+              if [ -z "$reason" ]; then reason="$named"; fi
+            fi
+          fi
+
+          conclusion=success
+          if [ -n "$reason" ]; then conclusion=failure; fi
+          {
+            printf 'head_sha: %s\n' "$HEAD_SHA"
+            printf 'body_hash: %s\n' "$body_hash"
+            printf 'reason: %s\n' "${reason:-none}"
+            printf '%s\n' "$verifier_output"
+          } > "$work/summary.txt"
+          if ! gh api -X POST "repos/$REPO/check-runs" -f name=gate-structure -f head_sha="$HEAD_SHA" -f status=completed -f conclusion="$conclusion" -f "output[title]=gate-structure $conclusion" -F "output[summary]=@$work/summary.txt" >/dev/null; then
+            printf '::error::could not post the gate-structure check-run\n'
+            exit 1
+          fi
+          if [ "$conclusion" = failure ]; then exit 1; fi
