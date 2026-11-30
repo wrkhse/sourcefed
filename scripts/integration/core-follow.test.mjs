@@ -160,13 +160,15 @@ try {
     }, ACK_WAIT_MS),
     "ack did not drain " + id + " from the queue",
   );
+  const replayedBefore = replayed.length;
   assert(
     await waitUntil(async () => {
-      const listed = await b.client.request("monitor.events", { target });
-      return listed.events.some(
-        (entry) =>
-          entry.event.id !== id && entry.event.id.startsWith("timer:demo:"),
-      );
+      return replayed
+        .slice(replayedBefore)
+        .some(
+          (entry) =>
+            entry.event.id !== id && entry.event.id.startsWith("timer:demo:"),
+        );
     }, EVENT_LIMIT_MS),
     "no fresh timer:demo event after " + id + " was acked",
   );
