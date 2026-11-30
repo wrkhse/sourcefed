@@ -8,6 +8,15 @@ require 'digest'
 REQUIRED = %w[check pi-integration timer-integration format review review-fixtures-macos].freeze
 GUARD_MESSAGE = 'review blocked: pull request from a fork; no secrets for the reviewer'
 CANONICAL = 'c066073e16a420c0bc171dc1926a6f210e616482'
+ALLOWLIST = %w[
+  .github/scripts/guard-review-inputs.sh
+  .github/scripts/carry-forward.sh
+  .github/scripts/pr-body-hash.sh
+  .github/scripts/review-prompt.txt
+  .github/scripts/enforce-review-verdict.sh
+  .github/scripts/test-carry-forward.sh
+  .github/scripts/check-review-output.sh
+].freeze
 
 CONFIG = %w[
   HEAD_WORKFLOW
@@ -156,6 +165,10 @@ def check_fork_fails_closed(jobs)
   unless env.is_a?(Hash) && env['HEAD_REPO'] == HEAD_REPO_EXPR
     fail_line('fork-not-fail-closed-by-name', 'guard step does not receive HEAD_REPO')
   end
+
+  unless guard.is_a?(Hash) && guard['run'].to_s.include?('bash .github/scripts/guard-review-inputs.sh')
+    fail_line('fork-not-fail-closed-by-name', 'guard step does not invoke guard-review-inputs.sh')
+  end
 end
 
 # 3. Both repositories must be known to judge fork ambiguity.
@@ -168,6 +181,7 @@ end
 # 4. The review job must exist on every PR event, including failed dependencies.
 def check_review_always(jobs)
   condition = review_hash(jobs)['if'].to_s.strip
+  condition = condition.sub(/\A\$\{\{/, '').sub(/\}\}\z/, '').strip
   unless condition.start_with?('always()') && !condition.match?(/\bfalse\b/)
     fail_line('review-not-always')
   end
@@ -190,18 +204,36 @@ end
 
 # 6. The review job must pin its scripts to the base SHA, with an explicit allowlist.
 def check_pin_base_scripts(jobs)
-  step = steps_of(review_hash(jobs)).find do |candidate|
+  steps = steps_of(review_hash(jobs))
+  index = steps.index do |candidate|
     candidate.is_a?(Hash) && candidate['run'].to_s.include?(PIN_RUN)
   end
-
-  if step.nil?
+  if index.nil?
     fail_line('proof-step-missing', 'pin review scripts to base')
     return
   end
 
+  step = steps[index]
+  run = step['run'].to_s
   fail_line('proof-step-conditional', 'pin review scripts') if step.key?('if')
-  unless step['run'].to_s.include?('for f in')
-    fail_line('proof-step-run-target-not-allowlisted', 'pin review scripts')
+  missing = ALLOWLIST.reject { |file| run.include?(file) }
+  unless missing.empty?
+    fail_line('proof-step-run-target-not-allowlisted', "pin review scripts: missing #{missing.join(', ')}")
+  end
+
+  later = steps.drop(index + 1)
+  unsafe = later.select do |candidate|
+    next false unless candidate.is_a?(Hash)
+
+    uses = candidate['uses'].to_s
+    body = candidate['run'].to_s
+    uses.start_with?('actions/checkout@') ||
+      body.include?('git checkout HEAD -- .github/scripts') ||
+      body.include?('git checkout "$HEAD_SHA" -- .github/scripts')
+  end
+  unless unsafe.empty?
+    names = unsafe.map { |candidate| candidate['name'] || 'step' }
+    fail_line('proof-step-run-target-not-allowlisted', "pin review scripts: later checkout #{names.join(', ')}")
   end
 end
 
@@ -221,24 +253,33 @@ def check_macos_fixtures(jobs)
     next unless step.is_a?(Hash)
 
     fail_line('proof-step-conditional', "review-fixtures-macos #{step['name']}") if step.key?('if')
+
+    uses = step['uses'].to_s.strip
+    unless uses.empty? || uses.match?(/@[0-9a-f]{40}\z/)
+      fail_line('proof-step-scripts-not-base-pinned', "review-fixtures-macos #{step['name']} not pinned")
+    end
   end
 
   unless steps.any? { |step| step.is_a?(Hash) && step['run'].to_s.include?('.github/scripts/') }
     fail_line('proof-step-scripts-not-base-pinned', 'review-fixtures-macos')
   end
-
-  checkout = steps.find { |step| step.is_a?(Hash) && step.key?('uses') }
-  if checkout && !checkout['uses'].to_s.strip.match?(/@[0-9a-f]{40}\z/)
-    fail_line('proof-step-scripts-not-base-pinned', 'review-fixtures-macos checkout not pinned')
-  end
 end
 
 # 8. A fresh posted review must be required at the reviewed head.
 def check_fresh_review(jobs)
-  found = steps_of(review_hash(jobs)).any? do |step|
+  fresh = steps_of(review_hash(jobs)).find do |step|
     step.is_a?(Hash) && step['name'] == 'Require a fresh posted review'
   end
-  fail_line('proof-step-missing', 'require a fresh posted review') unless found
+  if fresh.nil?
+    fail_line('proof-step-missing', 'require a fresh posted review')
+    return
+  end
+
+  condition = fresh['if'].to_s
+  run = fresh['run'].to_s
+  enforced = condition.include?("steps.post_review.outcome != 'success'") &&
+             run.include?('::error::') && run.include?('exit 1')
+  fail_line('proof-step-missing', 'fresh review enforcement absent') unless enforced
 end
 
 # 9. The guard script must be byte-identical at base and head to the canonical blob.
