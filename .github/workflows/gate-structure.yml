@@ -28,7 +28,6 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
         run: |
           set -uo pipefail
           work="$RUNNER_TEMP/gate-structure"
@@ -77,15 +76,6 @@ jobs:
               if [ -z "$named" ]; then named="verifier-error: exit $status"; fi
               if [ -z "$reason" ]; then reason="$named"; fi
             fi
-          fi
-
-          if latest=$(gh api "repos/$REPO/actions/workflows/gate-structure.yml/runs?per_page=1" --jq '.workflow_runs[0].id' 2>/dev/null); then
-            if [ "$latest" != "$RUN_ID" ]; then
-              printf 'superseded by run %s; posting nothing\n' "$latest"
-              exit 0
-            fi
-          else
-            fail "api-failure: could not read the latest gate-structure run id"
           fi
 
           conclusion=success

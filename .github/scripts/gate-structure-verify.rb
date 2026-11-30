@@ -56,7 +56,7 @@ def require_config!
 end
 
 def load_workflow(name, label)
-  YAML.safe_load(File.read(ENV.fetch(name)), aliases: true)
+  YAML.safe_load(File.read(ENV.fetch(name)))
 rescue StandardError
   fail_line('workflow-unparseable', label)
   exit 1
@@ -102,6 +102,16 @@ rescue StandardError
 end
 
 # 1. The guard step must run before any step that reads a secret.
+def secret_text?(text)
+  ['secrets.', 'secrets[', 'github.token'].any? { |marker| text.to_s.include?(marker) }
+end
+
+def referenced_secret_env?(text, names)
+  names.any? do |name|
+    text.include?("env.#{name}") || text.include?("$#{name}") || text.include?("${{ env.#{name} }}")
+  end
+end
+
 def check_guard_before_secrets(jobs)
   review = jobs['review']
   unless review.is_a?(Hash) && review['steps'].is_a?(Array)
@@ -116,14 +126,23 @@ def check_guard_before_secrets(jobs)
     return
   end
 
+  secret_envs = []
+  job_env = review['env']
+  if job_env.is_a?(Hash)
+    secret_envs.concat(job_env.select { |_key, value| secret_text?(value) }.keys)
+    fail_line('guard-step-after-secrets', 'job env') if job_env.values.any? { |value| secret_text?(value) }
+  end
+
   steps.each_with_index do |step, index|
     next if index >= guard_index || !step.is_a?(Hash)
 
     text = [step['env'], step['with'], step['run']].map(&:to_s).join("\n")
-    fail_line('guard-step-after-secrets', step_label(step, index)) if text.include?('secrets.')
+    if step['env'].is_a?(Hash)
+      secret_envs.concat(step['env'].select { |_key, value| secret_text?(value) }.keys)
+    end
+    unsafe = secret_text?(text) || referenced_secret_env?(text, secret_envs)
+    fail_line('guard-step-after-secrets', step_label(step, index)) if unsafe
   end
-
-  fail_line('guard-step-after-secrets', 'job env') if review['env'].to_s.include?('secrets.')
 end
 
 # 2. The base guard must fail a fork PR by name before the review reads secrets.
@@ -148,7 +167,10 @@ end
 
 # 4. The review job must exist on every PR event, including failed dependencies.
 def check_review_always(jobs)
-  fail_line('review-not-always') unless review_hash(jobs)['if'].to_s.include?('always()')
+  condition = review_hash(jobs)['if'].to_s.strip
+  unless condition.start_with?('always()') && !condition.match?(/\bfalse\b/)
+    fail_line('review-not-always')
+  end
 end
 
 # 5. Every required context must exist and must never be optional.
@@ -161,7 +183,8 @@ def check_continue_on_error(jobs)
     end
 
     value = job['continue-on-error']
-    fail_line('continue-on-error-on-required-job', name) if value == true || value == 'true'
+    truthy = value == true || (value.is_a?(String) && !value.strip.empty? && value.strip.downcase != 'false')
+    fail_line('continue-on-error-on-required-job', name) if truthy
   end
 end
 
