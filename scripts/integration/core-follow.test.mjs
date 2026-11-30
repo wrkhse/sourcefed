@@ -198,6 +198,28 @@ try {
     false,
     "acked " + id + " was delivered again after a restart",
   );
+  const fresh = afterAck.find(
+    (entry) =>
+      entry.event.id !== id && entry.event.id.startsWith("timer:demo:"),
+  );
+  const restartAck = await c.client.request("monitor.ack", {
+    target,
+    eventIDs: [fresh.id],
+  });
+  assert(restartAck.ok, "ack fresh event after restart: " + restartAck.error);
+  assert(
+    await waitUntil(async () => {
+      const status = await c.client.request("monitor.status", {
+        target,
+        id: created.monitor.id,
+      });
+      return (
+        JSON.stringify(status.monitor?.sourceStatus ?? {}) ===
+        JSON.stringify({ acked: 1, pending: 0, refused: {}, evicted: 0 })
+      );
+    }, ACK_WAIT_MS),
+    "restarted ack was not confirmed by the child",
+  );
   assertEqual(
     (await c.client.request("daemon.health")).ok,
     true,
