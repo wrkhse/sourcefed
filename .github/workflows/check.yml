@@ -175,13 +175,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PRIMARY_MODEL: opencode-go/hy4-flash-free
-      REVIEW_FALLBACK_MODEL: opencode/deepseek-v4.1-flash-free
+      # The owner approved exactly one review model: regular DeepSeek through
+      # OpenCode Go. Primary, fallback and small model are all that route, so a
+      # fallback can never land on a different provider or a free variant.
+      PRIMARY_MODEL: opencode-go/deepseek-v4.1-flash
+      REVIEW_FALLBACK_MODEL: opencode-go/deepseek-v4.1-flash
       REVIEW_TIMEOUT_SEC: 420
       # Nobody answers prompts in CI, so nothing may ask. The reviewer only
       # reads files in the checkout: no shell, no edits, no web.
       OPENCODE_CONFIG_CONTENT: >-
-        {"small_model":"opencode-go/hy4-flash-free",
+        {"small_model":"opencode-go/deepseek-v4.1-flash",
         "agents":{"build":{"steps":150}},
         "permission":{"read":"allow","bash":"deny","edit":"deny",
         "external_directory":"deny","webfetch":"deny","websearch":"deny",
@@ -246,6 +249,30 @@ jobs:
             fi
           done
           git status --short -- .github/scripts
+
+      # The review model is pinned by name. This replaces the old proof-run
+      # guard that refused every opencode-go/deepseek model by name (#152
+      # removed it with the dispatch review path): the approved route is now
+      # exactly opencode-go/deepseek-v4.1-flash, and any other primary,
+      # fallback or small model still fails this step, and with it the review.
+      - name: Verify review models
+        shell: bash
+        run: |
+          set -euo pipefail
+          approved='opencode-go/deepseek-v4.1-flash'
+          if ! small=$(printf '%s' "$OPENCODE_CONFIG_CONTENT" | jq -er '.small_model'); then
+            echo "::error::OPENCODE_CONFIG_CONTENT has no small_model"
+            exit 1
+          fi
+          failed=0
+          for model in "$PRIMARY_MODEL" "$REVIEW_FALLBACK_MODEL" "$small"; do
+            if [[ "$model" != "$approved" ]]; then
+              echo "::error::review model '$model' is not the approved $approved"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
       - name: Require successful dependencies
         id: guard
         shell: bash
