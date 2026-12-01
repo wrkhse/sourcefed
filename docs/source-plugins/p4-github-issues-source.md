@@ -1,6 +1,7 @@
 # P4: github-issues Luau source
 
-**Status: Planned.** A github-issues Luau table in a barn stall emits
+**Status: Held.** [RFC #56][rfc] tracks the Rust plugin path. A github-issues
+Luau table in a barn stall emits
 `item.matched` issue events and `issue.comment` comment events with their
 decided fields (`author`, `subject`, `summary`, `at`, and `body` on comments),
 and `error:limit` when the match cap binds. sourcefed#151's framed
@@ -26,7 +27,7 @@ It depends on the Rust core checking `store.is_seen` before `decide_before`, so 
 tack's Source SDK does not yet define the source-stall contract: the poll
 trigger, `ctx.emit`, `ctx.state`, `ctx.input` and the `http` need. sourcefed's
 CI has no Luau runner. This is [RFC #56][rfc]'s "Source SDK" roadmap line. P4
-cannot run without it, so status stays Planned and code waits on the tack
+cannot run without it, so status stays Held and code waits on the tack
 Source SDK slice.
 
 ## You can
