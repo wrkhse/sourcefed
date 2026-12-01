@@ -175,11 +175,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # The owner approved exactly one review model: regular DeepSeek through
-      # OpenCode Go. Primary, fallback and small model are all that route, so a
-      # fallback can never land on a different provider or a free variant.
+      # The owner's ruling: the fallback is not the primary. Primary and small
+      # model are regular DeepSeek through OpenCode Go; the fallback is Beam
+      # Free on that same provider, so a failover never leaves the approved
+      # route and costs nothing.
       PRIMARY_MODEL: opencode-go/deepseek-v4.1-flash
-      REVIEW_FALLBACK_MODEL: opencode-go/deepseek-v4.1-flash
+      REVIEW_FALLBACK_MODEL: opencode-go/beam-free
       REVIEW_TIMEOUT_SEC: 420
       # Nobody answers prompts in CI, so nothing may ask. The reviewer only
       # reads files in the checkout: no shell, no edits, no web.
@@ -250,27 +251,33 @@ jobs:
           done
           git status --short -- .github/scripts
 
-      # The review model is pinned by name. This replaces the old proof-run
-      # guard that refused every opencode-go/deepseek model by name (#152
-      # removed it with the dispatch review path): the approved route is now
-      # exactly opencode-go/deepseek-v4.1-flash, and any other primary,
-      # fallback or small model still fails this step, and with it the review.
+      # The review models are pinned by name per role. This replaces the old
+      # proof-run guard that refused every opencode-go/deepseek model by name
+      # (#152 removed it with the dispatch review path): primary and small
+      # model are the approved regular DeepSeek, the fallback is Beam Free on
+      # the same provider, and any other name still fails this step, and with
+      # it the review.
       - name: Verify review models
         shell: bash
         run: |
           set -euo pipefail
-          approved='opencode-go/deepseek-v4.1-flash'
+          primary='opencode-go/deepseek-v4.1-flash'
+          fallback='opencode-go/beam-free'
+          small_expected='opencode-go/deepseek-v4.1-flash'
           if ! small=$(printf '%s' "$OPENCODE_CONFIG_CONTENT" | jq -er '.small_model'); then
             echo "::error::OPENCODE_CONFIG_CONTENT has no small_model"
             exit 1
           fi
           failed=0
-          for model in "$PRIMARY_MODEL" "$REVIEW_FALLBACK_MODEL" "$small"; do
-            if [[ "$model" != "$approved" ]]; then
-              echo "::error::review model '$model' is not the approved $approved"
+          check() {
+            if [[ "$2" != "$3" ]]; then
+              echo "::error::$1 model '$2' is not the approved $3"
               failed=1
             fi
-          done
+          }
+          check primary "$PRIMARY_MODEL" "$primary"
+          check fallback "$REVIEW_FALLBACK_MODEL" "$fallback"
+          check small_model "$small" "$small_expected"
           exit "$failed"
 
       - name: Require successful dependencies
