@@ -15,7 +15,7 @@ receives their webhooks, then deduplicates, triages and delivers their events.
 - [P3: framed eventBefore client][p3], planned: a framed EventBefore client
   over tack's daemon socket, pinned to tack_protocol; waits on the daemon hook
   and barn's engine.
-- [P4: github-issues Luau source][p4], planned: a Luau source table in a barn
+- [P4: github-issues Luau source][p4], held: a Luau source table in a barn
   stall feeding chauffeur triage; code waits on tack's Source SDK.
 - [P5: eventBefore caller + delivery bridge][p5], planned: `sourcefed-core follow`
   calls the framed hook and a thin TS bridge feeds its events to a session;
