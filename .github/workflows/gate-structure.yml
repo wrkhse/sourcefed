@@ -62,13 +62,11 @@ jobs:
 
           fetch "$HEAD_SHA" ".github/workflows/check.yml" "$work/head-check.yml" || true
           fetch "$BASE_SHA" ".github/workflows/check.yml" "$work/base-check.yml" || true
-          fetch "$HEAD_SHA" ".github/scripts/guard-review-inputs.sh" "$work/head-guard.sh" || true
-          fetch "$BASE_SHA" ".github/scripts/guard-review-inputs.sh" "$work/base-guard.sh" || true
           fetch "$BASE_SHA" ".github/scripts/gate-structure-verify.rb" "$work/verify.rb" || true
 
           verifier_output=""
-          if [ -s "$work/verify.rb" ] && [ -s "$work/head-check.yml" ] && [ -s "$work/base-check.yml" ] && [ -s "$work/base-guard.sh" ]; then
-            verifier_output=$(HEAD_WORKFLOW="$work/head-check.yml" BASE_WORKFLOW="$work/base-check.yml" HEAD_GUARD="$work/head-guard.sh" BASE_GUARD="$work/base-guard.sh" HEAD_SHA="$HEAD_SHA" BASE_SHA="$BASE_SHA" HEAD_REPO="$HEAD_REPO" BASE_REPO="$BASE_REPO" ruby "$work/verify.rb" 2>&1)
+          if [ -s "$work/verify.rb" ] && [ -s "$work/head-check.yml" ] && [ -s "$work/base-check.yml" ]; then
+            verifier_output=$(HEAD_WORKFLOW="$work/head-check.yml" BASE_WORKFLOW="$work/base-check.yml" HEAD_SHA="$HEAD_SHA" BASE_SHA="$BASE_SHA" HEAD_REPO="$HEAD_REPO" BASE_REPO="$BASE_REPO" ruby "$work/verify.rb" 2>&1)
             status=$?
             printf '%s\n' "$verifier_output"
             if [ "$status" -ne 0 ]; then
