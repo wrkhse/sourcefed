@@ -2,7 +2,7 @@
   "files": [
     {
       "path": ".github/workflows/check.yml",
-      "sha": "796f397f39b95e7c676b00274a130994aa90629b"
+      "sha": "74887866f135093d85b5262d4e9781e15c0d89b5"
     },
     {
       "path": ".github/scripts/guard-review-inputs.sh",
