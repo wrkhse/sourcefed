@@ -1,2 +1,11 @@
 export { SlackMonitor, slackSource } from "./monitor.ts";
-export type { SlackSourceRecord, SlackEvent, SlackCursor } from "./types";
+export {
+  SlackMentionsMonitor,
+  slackMentionsSource,
+} from "./mentions/monitor.ts";
+export type {
+  SlackSourceRecord,
+  SlackMentionsSourceRecord,
+  SlackEvent,
+  SlackCursor,
+} from "./types";

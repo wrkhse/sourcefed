@@ -29,6 +29,8 @@ export type DaemonCreateInput = {
   author?: string;
   query?: string;
   includeExisting?: boolean;
+  mentions?: string[];
+  from?: string[];
   jql?: string;
   cron?: string;
   job?: string;

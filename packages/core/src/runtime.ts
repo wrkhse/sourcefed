@@ -9,7 +9,7 @@ export type MonitorRuntimeOptions = {
   store: MonitorStore;
   sink: MonitorEventSink;
   sources: MonitorSourceRegistry;
-  sourceForWebhookPath: (path: string) => Monitor | undefined;
+  sourcesForWebhookPath: (path: string) => Monitor[];
   pollLoopSec?: number;
 };
 
@@ -25,7 +25,7 @@ export class MonitorRuntime {
       service: this.service,
       sink: options.sink,
       sources: options.sources,
-      sourceForWebhookPath: options.sourceForWebhookPath,
+      sourcesForWebhookPath: options.sourcesForWebhookPath,
     };
     this.pollLoopSec = Math.max(1, options.pollLoopSec ?? 5);
   }

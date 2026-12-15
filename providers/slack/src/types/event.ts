@@ -1,3 +1,5 @@
+import type { EventSubject } from "@sourcefed/core";
+
 export interface SlackEvent {
   kind: "message";
   id?: string;
@@ -5,4 +7,5 @@ export interface SlackEvent {
   summary: string;
   body: string;
   actionable: boolean;
+  subject?: EventSubject;
 }

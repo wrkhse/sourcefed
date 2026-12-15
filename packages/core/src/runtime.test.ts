@@ -11,7 +11,7 @@ describe("MonitorRuntime", () => {
       store: new InMemoryMonitorStore(),
       sink: new QueueMonitorEventSink(new InMemoryMonitorEventQueue()),
       sources: {},
-      sourceForWebhookPath: () => undefined,
+      sourcesForWebhookPath: () => [],
       pollLoopSec: 60,
     });
 
@@ -31,7 +31,7 @@ describe("MonitorRuntime", () => {
       store: new InMemoryMonitorStore(),
       sink: new QueueMonitorEventSink(new InMemoryMonitorEventQueue()),
       sources: { test: source },
-      sourceForWebhookPath: () => undefined,
+      sourcesForWebhookPath: () => [],
       pollLoopSec: 60,
     });
     await runtime.service.create({

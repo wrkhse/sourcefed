@@ -162,7 +162,7 @@ describe("SourcefedDaemon", () => {
     assert.deepEqual(result, {
       ok: false,
       error:
-        "unknown source type telepathy; expected jira|jira-query|github|github-issues|slack|yab|schedule|timer",
+        "unknown source type telepathy; expected jira|jira-query|github|github-issues|slack|slack-mentions|yab|schedule|timer",
     });
     await daemon.stop();
   });

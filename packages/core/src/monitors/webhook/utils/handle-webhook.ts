@@ -5,18 +5,27 @@ import type { MonitorContext } from "#sourcefed/types";
 
 const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024;
 
+/**
+ * One verified delivery for a webhook path. Several sources may share a path (Slack's
+ * thread and mentions sources, GitHub's pull-request and issues sources): the first
+ * source registered for the path owns verification, the challenge and the delivery-id
+ * gate, and every source registered for it parses the delivery, so one delivery can
+ * feed monitors of several types.
+ */
 export async function handleWebhook(
   request: Request,
   context: MonitorContext,
 ): Promise<Response> {
   const path = new URL(request.url).pathname;
-  const source = context.sourceForWebhookPath(path);
-  if (!source || !source.webhook)
-    return new Response("not found", { status: 404 });
+  const sources = context
+    .sourcesForWebhookPath(path)
+    .filter((source) => source.webhook);
+  const [first, ...rest] = sources;
+  if (!first?.webhook) return new Response("not found", { status: 404 });
   const body = await readBody(request);
   if (body === undefined)
     return new Response("payload too large", { status: 413 });
-  if (!source.webhook.verify(body, request))
+  if (!first.webhook.verify(body, request))
     return new Response("invalid signature", { status: 401 });
   let payload: unknown;
   try {
@@ -24,25 +33,39 @@ export async function handleWebhook(
   } catch {
     return new Response("invalid json", { status: 400 });
   }
-  const challenge = source.webhook.challenge?.(payload);
+  const challenge = first.webhook.challenge?.(payload);
   if (challenge) return Response.json(challenge);
-  const deliveryId = source.webhook.deliveryId(request, payload);
+  const deliveryId = first.webhook.deliveryId(request, payload);
   if (!deliveryId) return new Response("missing delivery id", { status: 400 });
-  const eventName = source.webhook.eventName(request, payload);
+  const eventName = first.webhook.eventName(request, payload);
   await wakeMonitors(context, path, payload, eventName);
-  const event = source.webhook.parse(payload, eventName, deliveryId);
-  if (!event) return new Response("ignored", { status: 202 });
-  void heartbeatWebhooks(context, source, event.source).catch((error) =>
-    console.error("[sourcefed] webhook heartbeat failed:", error),
-  );
-  if (source.webhook.acknowledgeBeforeDelivery) {
-    void deliverWebhook(context, source, event, deliveryId).catch((error) =>
-      console.error("[sourcefed] webhook delivery failed:", error),
+
+  let delivered = false;
+  let awaited = false;
+  for (const source of [first, ...rest]) {
+    const webhook = source.webhook!;
+    const id =
+      source === first ? deliveryId : webhook.deliveryId(request, payload);
+    if (!id) continue;
+    const event = webhook.parse(payload, eventName, id);
+    if (!event) continue;
+    delivered = true;
+    void heartbeatWebhooks(context, source, event.source, event).catch(
+      (error) => console.error("[sourcefed] webhook heartbeat failed:", error),
     );
-    return new Response("accepted", { status: 202 });
+    if (webhook.acknowledgeBeforeDelivery) {
+      void deliverWebhook(context, source, event, id).catch((error) =>
+        console.error("[sourcefed] webhook delivery failed:", error),
+      );
+    } else {
+      awaited = true;
+      await deliverWebhook(context, source, event, id);
+    }
   }
-  await deliverWebhook(context, source, event, deliveryId);
-  return new Response("ok");
+  if (!delivered) return new Response("ignored", { status: 202 });
+  return awaited
+    ? new Response("ok")
+    : new Response("accepted", { status: 202 });
 }
 
 async function readBody(request: Request): Promise<string | undefined> {

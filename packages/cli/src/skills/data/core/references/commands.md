@@ -28,7 +28,7 @@ sourcefed skills path [name]                Print skill directory path
 
 ```text
 --name NAME           Human-readable monitor name (defaults to the source type)
---source-type TYPE    jira | jira-query | github | github-issues | slack | yab | schedule | timer
+--source-type TYPE    jira | jira-query | github | github-issues | slack | slack-mentions | yab | schedule | timer
 --issue-key KEY       Jira issue key (jira)
 --jql QUERY           A bounded JQL query (jira-query)
 --repo OWNER/NAME     GitHub repository (github)
@@ -41,6 +41,8 @@ sourcefed skills path [name]                Print skill directory path
 --channel-id ID       Slack channel or DM ID; a D… ID alone monitors the whole DM
 --thread-ts TS        Slack parent message timestamp; omit for a whole-DM monitor
 --thread-url URL      Slack thread URL (slack)
+--mentions U1,U2      Slack user IDs whose mentions trigger (slack-mentions)
+--from U1,U2          Only these Slack authors trigger (slack-mentions)
 --url URL             Atom, RSS or JSON feed URL read through Yab (yab)
 --space NAME          Yab space whose sign-ins to use (yab)
 --cron EXPR           A cron expression, e.g. "0 2 * * *" (schedule)

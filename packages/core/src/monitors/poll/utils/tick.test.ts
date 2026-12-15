@@ -30,7 +30,7 @@ function context(service: MonitorService, source: Monitor): MonitorContext {
     service,
     sink: { deliver: async () => ({ ok: true }) },
     sources: { test: source },
-    sourceForWebhookPath: () => undefined,
+    sourcesForWebhookPath: () => [],
   };
 }
 

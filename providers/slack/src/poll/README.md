@@ -3,14 +3,19 @@
 Polling reads a Slack thread with `conversations.replies`, or a whole DM with
 `conversations.history`, and turns messages the cursor has not seen into events. Once a
 monitor is primed, each poll asks only for messages after the newest it has seen.
+Polling a `slack-mentions` monitor instead searches the workspace with
+`search.messages` (a user token, `SOURCEFED_SLACK_USER_TOKEN`) for messages
+mentioning its watched users, newest first, and primes silently the same way.
 
-| Module                             | Does                                                                                             |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `../monitor.ts`                    | `slackSource.poll`: runs one poll with the host's http and clock, and maps events                |
-| `utils/poll-slack.ts`              | `pollSlack`: reads the source after the cursor, then parses it                                   |
-| `utils/slack-api.ts`               | Calls Slack, keeps one hourly `users.list` per token, and takes requests from the token's budget |
-| `utils/slack-limiter.ts`           | `SlackRateLimiter`: one request budget per token, served in turn, paused by `Retry-After`        |
-| `utils/parse-slack-read-result.ts` | Finds new messages and advances the cursor                                                       |
+| Module                                     | Does                                                                                             |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `../monitor.ts`                            | `slackSource.poll`: runs one poll with the host's http and clock, and maps events                |
+| `utils/poll-slack.ts`                      | `pollSlack`: reads the source after the cursor, then parses it                                   |
+| `utils/slack-api.ts`                       | Calls Slack, keeps one hourly `users.list` per token, and takes requests from the token's budget |
+| `utils/slack-limiter.ts`                   | `SlackRateLimiter`: one request budget per token, served in turn, paused by `Retry-After`        |
+| `utils/parse-slack-read-result.ts`         | Finds new messages and advances the cursor                                                       |
+| `utils/poll-slack-mentions.ts`             | `pollSlackMentions`: searches after the cursor, then parses it                                   |
+| `utils/parse-slack-mention-read-result.ts` | Finds new mentions by allowed authors and advances the cursor                                    |
 
 ## Rate limits
 

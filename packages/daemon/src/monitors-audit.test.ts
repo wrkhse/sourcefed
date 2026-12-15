@@ -7,7 +7,7 @@ import { JsonMonitorStore, type MonitorRecord } from "@sourcefed/core";
 import { githubIssuesSource, githubSource } from "@sourcefed/provider-github";
 import { jiraQuerySource, jiraSource } from "@sourcefed/provider-jira";
 import { scheduleSource } from "@sourcefed/provider-schedule";
-import { slackSource } from "@sourcefed/provider-slack";
+import { slackMentionsSource, slackSource } from "@sourcefed/provider-slack";
 import { timerSource } from "@sourcefed/provider-timer";
 import { yabSource } from "@sourcefed/provider-yab";
 import type { GoldenFixture } from "@sourcefed/sdk";
@@ -18,6 +18,7 @@ import { JIRA_GOLDEN } from "../../../providers/jira/src/fixtures/golden.ts";
 import { JIRA_QUERY_GOLDEN } from "../../../providers/jira/src/query/fixtures/golden.ts";
 import { SCHEDULE_GOLDEN } from "../../../providers/schedule/src/fixtures/golden.ts";
 import { SLACK_GOLDEN } from "../../../providers/slack/src/fixtures/golden.ts";
+import { SLACK_MENTIONS_GOLDEN } from "../../../providers/slack/src/mentions/fixtures/golden.ts";
 import { YAB_GOLDEN } from "../../../providers/yab/src/fixtures/golden.ts";
 import { SOURCE_MAP, SOURCE_TYPES } from "./registry.ts";
 
@@ -28,6 +29,7 @@ const FIXTURES: readonly GoldenFixture[] = [
   GITHUB_GOLDEN,
   GITHUB_ISSUES_GOLDEN,
   SLACK_GOLDEN,
+  SLACK_MENTIONS_GOLDEN,
   YAB_GOLDEN,
   SCHEDULE_GOLDEN,
 ];
@@ -38,6 +40,7 @@ const CURSORS: Readonly<Record<string, v.GenericSchema<unknown>>> = {
   github: githubSource.cursor,
   "github-issues": githubIssuesSource.cursor,
   slack: slackSource.cursor,
+  "slack-mentions": slackMentionsSource.cursor,
   yab: yabSource.cursor,
   schedule: scheduleSource.cursor,
   timer: timerSource.cursor,

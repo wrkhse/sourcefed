@@ -121,7 +121,7 @@ function context(
   service: MonitorService,
   sink: MonitorEventSink,
 ): MonitorContext {
-  return { service, sink, sources: {}, sourceForWebhookPath: () => undefined };
+  return { service, sink, sources: {}, sourcesForWebhookPath: () => [] };
 }
 
 async function createRecord(
@@ -328,7 +328,7 @@ describe("Monitor transport orchestration", () => {
     const current: MonitorContext = {
       ...context(service, sink),
       sources: { test: waking },
-      sourceForWebhookPath: () => receiver as unknown as Monitor,
+      sourcesForWebhookPath: () => [receiver as unknown as Monitor],
     };
     await createRecord(service);
     const delivery = (key: string) =>

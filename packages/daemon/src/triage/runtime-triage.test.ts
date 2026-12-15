@@ -125,10 +125,10 @@ async function createRuntime(options: {
     store: new InMemoryMonitorStore(),
     sink: new NotifyingEventSink(options.queue, () => {}, options.triage),
     sources: { test: options.source },
-    sourceForWebhookPath: (path) =>
+    sourcesForWebhookPath: (path) =>
       options.source.webhook?.path === path
-        ? (options.source as unknown as Monitor)
-        : undefined,
+        ? [options.source as unknown as Monitor]
+        : [],
   });
   const created = await runtime.service.create({
     name: "test",

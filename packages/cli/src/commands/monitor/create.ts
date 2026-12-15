@@ -50,6 +50,15 @@ export async function create(context: MonitorContext): Promise<void> {
       .split(",")
       .map((label) => label.trim())
       .filter(Boolean);
+  // Slack user IDs are comma-separated too, like labels above.
+  for (const flagName of ["mentions", "from"] as const) {
+    const ids = flag(context.args, flagName);
+    if (ids)
+      input[flagName] = ids
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean);
+  }
   // Issue numbers are numeric, so refuse a list a source build would reject later.
   const issueNumbers = flag(context.args, "issue-numbers");
   if (issueNumbers) {

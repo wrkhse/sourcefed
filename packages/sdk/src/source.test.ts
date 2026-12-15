@@ -71,7 +71,7 @@ function fakeContext(
     service,
     sink: { deliver: async () => ({ ok: true }) },
     sources: { fake: monitor },
-    sourceForWebhookPath: () => undefined,
+    sourcesForWebhookPath: () => [],
   };
 }
 

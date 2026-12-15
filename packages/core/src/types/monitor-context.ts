@@ -7,5 +7,5 @@ export type MonitorContext = {
   service: MonitorService;
   sink: MonitorEventSink;
   sources: MonitorSourceRegistry;
-  sourceForWebhookPath: (path: string) => Monitor | undefined;
+  sourcesForWebhookPath: (path: string) => Monitor[];
 };
