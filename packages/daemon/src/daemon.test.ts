@@ -412,4 +412,46 @@ describe("monitor.create dispatch", () => {
       await assert.rejects(createWith({ issueNumbers }), /issueNumbers/);
     }
   });
+
+  test("passes slack-mentions ids through", async () => {
+    const input = await createWith({
+      sourceType: "slack-mentions",
+      mentions: ["U078VACGWMC", "U0BN1FNDNDA"],
+      from: ["U999"],
+    });
+    assert.deepEqual(input.mentions, ["U078VACGWMC", "U0BN1FNDNDA"]);
+    assert.deepEqual(input.from, ["U999"]);
+  });
+
+  test("refuses malformed mentions and from lists at the boundary", async () => {
+    for (const field of ["mentions", "from"] as const) {
+      for (const bad of ["U111", [111], {}]) {
+        await assert.rejects(
+          createWith({ sourceType: "slack-mentions", [field]: bad }),
+          new RegExp(field),
+        );
+      }
+    }
+  });
+
+  test("creates a slack-mentions monitor with its ids through RPC dispatch", async () => {
+    const daemon = createDaemon();
+    try {
+      const result = (await dispatchDaemonRequest(daemon, "monitor.create", {
+        name: "x",
+        sourceType: "slack-mentions",
+        mentions: ["U078VACGWMC", "U0BN1FNDNDA"],
+        from: ["U999"],
+        target: { kind: "opencode-session", id: "ses_x" },
+      })) as { ok: boolean; monitor?: { source: unknown } };
+      assert.equal(result.ok, true);
+      assert.deepEqual(result.monitor?.source, {
+        type: "slack-mentions",
+        mentions: ["U078VACGWMC", "U0BN1FNDNDA"],
+        from: ["U999"],
+      });
+    } finally {
+      await daemon.stop();
+    }
+  });
 });

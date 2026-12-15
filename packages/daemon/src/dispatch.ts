@@ -140,6 +140,24 @@ function createCreateInput(params: Record<string, unknown>): DaemonCreateInput {
     }
     input.labels = params.labels;
   }
+  if (params.mentions !== undefined) {
+    if (
+      !Array.isArray(params.mentions) ||
+      !params.mentions.every((id) => typeof id === "string")
+    ) {
+      throw new Error("mentions must be an array of strings");
+    }
+    input.mentions = params.mentions;
+  }
+  if (params.from !== undefined) {
+    if (
+      !Array.isArray(params.from) ||
+      !params.from.every((id) => typeof id === "string")
+    ) {
+      throw new Error("from must be an array of strings");
+    }
+    input.from = params.from;
+  }
   if (params.issueNumbers !== undefined) {
     const numbers = orderedIssueNumbers(params.issueNumbers);
     if (!numbers) throw new Error(ISSUE_NUMBER_ERROR);

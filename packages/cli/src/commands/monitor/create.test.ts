@@ -12,7 +12,7 @@ async function createInput(
     request: async (method: string, params: Record<string, unknown> = {}) => {
       requests.push({ method, params });
       if (method === "daemon.sourceTypes")
-        return { sourceTypes: ["github-issues"] };
+        return { sourceTypes: ["github-issues", "slack-mentions"] };
       return { ok: true };
     },
   } as unknown as MonitorContext["client"];
@@ -51,6 +51,28 @@ describe("monitor create flags", () => {
         target: { kind: "cli", id: "host" },
         repo: "octo/repo",
         issueNumbers: [56, 57],
+      },
+    );
+  });
+
+  test("parses comma-separated slack-mentions ids", async () => {
+    assert.deepEqual(
+      await createInput([
+        "--source-type",
+        "slack-mentions",
+        "--name",
+        "x",
+        "--mentions",
+        "U078VACGWMC,U0BN1FNDNDA",
+        "--from",
+        "U999",
+      ]),
+      {
+        name: "x",
+        sourceType: "slack-mentions",
+        target: { kind: "cli", id: "host" },
+        mentions: ["U078VACGWMC", "U0BN1FNDNDA"],
+        from: ["U999"],
       },
     );
   });
