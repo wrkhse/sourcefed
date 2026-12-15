@@ -4,6 +4,30 @@ import { isLoopback } from "../utils/net.ts";
 import { createDaemon } from "../utils/daemon.ts";
 import { startWebhookServer } from "../utils/webhooks.ts";
 
+export function installDaemonShutdown(
+  stop: () => Promise<void>,
+  exit: (code: number) => never = (code) => process.exit(code),
+): () => void {
+  let stopping = false;
+  const handler = () => {
+    if (stopping) return;
+    stopping = true;
+    void stop().then(
+      () => exit(0),
+      (error) => {
+        console.error("[sourcefed] daemon shutdown failed:", error);
+        exit(1);
+      },
+    );
+  };
+  process.once("SIGTERM", handler);
+  process.once("SIGINT", handler);
+  return () => {
+    process.off("SIGTERM", handler);
+    process.off("SIGINT", handler);
+  };
+}
+
 export async function runDaemon(args: string[]): Promise<void> {
   const port = Number(
     flag(args, "port") ?? process.env.SOURCEFED_DAEMON_PORT ?? 18787,
@@ -18,6 +42,7 @@ export async function runDaemon(args: string[]): Promise<void> {
   }
   const daemon = createDaemon();
   await daemon.start();
+  installDaemonShutdown(() => daemon.stop());
   let server;
   try {
     server = await serveHttp({
