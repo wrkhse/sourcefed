@@ -256,6 +256,40 @@ describe("slack-mentions webhook parsing", () => {
     );
     assert.equal(slackMentionMatches(watched, event), true);
   });
+
+  test("a message naming its own author is not a mention of them", () => {
+    const selfOnly = mentionEvent({
+      type: "message",
+      user: OWNER,
+      text: `tag <@${OWNER}> in the channel`,
+      ts: "1700000600.000700",
+      channel: "C123",
+    })!;
+    assert.equal(slackMentionMatches(watched, selfOnly), false);
+    assert.equal(
+      slackMentionMatches(
+        { type: "slack-mentions", mentions: [OWNER, OTHER] },
+        selfOnly,
+      ),
+      false,
+    );
+
+    const selfAndOther = mentionEvent({
+      type: "message",
+      user: OWNER,
+      text: `<@${OWNER}> over to <@${OTHER}>`,
+      ts: "1700000600.000700",
+      channel: "C123",
+    })!;
+    assert.equal(
+      slackMentionMatches(
+        { type: "slack-mentions", mentions: [OWNER, OTHER] },
+        selfAndOther,
+      ),
+      true,
+    );
+    assert.equal(slackMentionMatches(watched, selfAndOther), false);
+  });
 });
 
 type SearchMatch = Record<string, unknown>;
@@ -391,6 +425,34 @@ describe("slack-mentions polling", () => {
     );
     assert.ok(!("deferred" in next));
     assert.deepEqual(next.events, []);
+  });
+
+  test("a search match naming only its own author emits nothing", async () => {
+    const selfMatch: SearchMatch = {
+      type: "message",
+      user: OWNER,
+      text: `remind <@${OWNER}> later`,
+      ts: "1700000800.000900",
+      channel: { id: "C1", name: "general" },
+    };
+    const matches = new Map<string, SearchMatch[]>([
+      [`<@${OWNER}>`, [oldMatch]],
+    ]);
+    const http = fakeSlackHttp(matches);
+    const primed = await pollSlackMentions(http, now, watched, undefined, "m1");
+    assert.ok(!("deferred" in primed));
+
+    matches.set(`<@${OWNER}>`, [selfMatch, oldMatch]);
+    const next = await pollSlackMentions(
+      http,
+      now,
+      watched,
+      primed.cursor,
+      "m1",
+    );
+    assert.ok(!("deferred" in next));
+    assert.deepEqual(next.events, []);
+    assert.equal(next.cursor.latestTs, "1700000800.000900");
   });
 
   test("reports a missing user token the way other sources report missing credentials", async () => {

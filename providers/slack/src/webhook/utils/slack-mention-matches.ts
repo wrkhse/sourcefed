@@ -2,8 +2,9 @@ import type { MonitorEvent } from "@sourcefed/core";
 import type { SlackMentionsSourceRecord } from "../../types";
 
 /**
- * Whether a parsed mention is for this monitor: a watched user is mentioned, and the
- * author passes its `from` list when it has one.
+ * Whether a parsed mention is for this monitor: a watched user other than the author is
+ * mentioned (naming yourself is not a mention of you), and the author passes its `from`
+ * list when it has one.
  */
 export function slackMentionMatches(
   source: SlackMentionsSourceRecord,
@@ -17,13 +18,12 @@ export function slackMentionMatches(
     !Array.isArray(eventSource.mentions)
   )
     return false;
-  if (
-    !eventSource.mentions.some(
-      (id) => typeof id === "string" && source.mentions.includes(id),
-    )
-  )
-    return false;
-  if (!source.from?.length) return true;
   const author = (event.subject as { author?: unknown } | undefined)?.author;
+  const mentioned = eventSource.mentions.filter(
+    (id) => typeof id === "string" && source.mentions.includes(id),
+  );
+  if (mentioned.length === 0) return false;
+  if (mentioned.every((id) => id === author)) return false;
+  if (!source.from?.length) return true;
   return typeof author === "string" && source.from.includes(author);
 }

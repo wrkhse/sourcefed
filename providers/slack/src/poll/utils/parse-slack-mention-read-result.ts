@@ -60,9 +60,11 @@ export function parseSlackMentionReadResult(
   const watched = (message: (typeof messages)[number]): boolean => {
     if (message.bot_id || message.subtype === "bot_message") return false;
     if (isSlackBotUser(message.user)) return false;
-    if (
-      !mentionedUserIds(message.text).some((id) => source.mentions.includes(id))
-    )
+    const mentioned = mentionedUserIds(message.text).filter((id) =>
+      source.mentions.includes(id),
+    );
+    // Naming yourself is not a mention of you, only of the others you name.
+    if (mentioned.length === 0 || mentioned.every((id) => id === message.user))
       return false;
     if (source.from?.length && !source.from.includes(message.user ?? ""))
       return false;
