@@ -107,11 +107,23 @@ function defaultLimiter(): SlackRateLimiter {
   });
 }
 
+// Errors that mean this token cannot see the conversation at all, so a read-only user
+// token that is a member of it may still read it. Reads are the only calls made here:
+// the user token never posts.
+const USER_TOKEN_FALLBACK_ERRORS = new Set([
+  "not_in_channel",
+  "channel_not_found",
+]);
+
 // A poll takes one request from its token's budget, or is deferred without calling Slack.
 // A primed thread poll may stop at any page and continue next time, so its further pages
 // wait for budget, and a rate limit part-way through keeps the pages read so far. Any other
 // read must finish to be safe: its pages go at once (later polls on the token pay them
 // back), and a rate limit or a wait started by another poll defers the whole read.
+//
+// A read the bot token cannot make because it is not in the channel is retried once with
+// SOURCEFED_SLACK_USER_TOKEN when that is set, spending that token's own budget; any
+// other failure is the bot read's, exactly as before.
 async function readSlack(
   http: Http,
   now: () => Date,
@@ -122,6 +134,26 @@ async function readSlack(
     throw new PollSourceError(
       `slack ${plan.method} failed: SOURCEFED_SLACK_TOKEN is not set`,
     );
+  const result = await readSlackWith(http, now, plan, token);
+  if (!("failed" in result)) return result;
+  const userToken = process.env.SOURCEFED_SLACK_USER_TOKEN;
+  if (
+    !userToken ||
+    userToken === token ||
+    !USER_TOKEN_FALLBACK_ERRORS.has(result.failed)
+  )
+    throw new PollSourceError(`slack ${plan.method} failed: ${result.failed}`);
+  const fallback = await readSlackWith(http, now, plan, userToken);
+  if (!("failed" in fallback)) return fallback;
+  throw new PollSourceError(`slack ${plan.method} failed: ${fallback.failed}`);
+}
+
+async function readSlackWith(
+  http: Http,
+  now: () => Date,
+  plan: ReadPlan,
+  token: string,
+): Promise<SlackRead | SourcePollDeferred | { failed: string }> {
   const priming = plan.request.after === undefined;
   if (
     !limiter.acquire(
@@ -156,7 +188,7 @@ async function readSlack(
         );
       if (messages.length > 0 && keepsPartial) break;
       if (page.retryAfterSec !== undefined) return DEFERRED;
-      throw new PollSourceError(`slack ${plan.method} failed: ${page.error}`);
+      return { failed: page.error };
     }
     if (Array.isArray(page.result.messages))
       messages.push(...page.result.messages);
