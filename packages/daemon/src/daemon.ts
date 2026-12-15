@@ -18,7 +18,7 @@ import {
   SOURCE_UNAVAILABLE,
   sourceDefinition,
   sourceForInput,
-  sourceForWebhookPath,
+  sourcesForWebhookPath,
 } from "./registry.ts";
 import type {
   DaemonCreateInput,
@@ -76,7 +76,7 @@ export class SourcefedDaemon {
         this.triage,
       ),
       sources: SOURCE_MAP,
-      sourceForWebhookPath,
+      sourcesForWebhookPath,
       pollLoopSec: options.pollLoopSec,
     });
   }

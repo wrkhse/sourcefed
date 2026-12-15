@@ -14,7 +14,7 @@ A monitor watches one thing:
 - a GitHub pull request, or the issues carrying a set of labels;
 - specific GitHub issues by number;
 - a Jira issue, or the issues matching a JQL query;
-- a Slack thread or DM;
+- a Slack thread or DM, or every Slack message mentioning people you name;
 - a cron schedule;
 - a feed you are signed in to in the [Yab](https://yetanotherbrowser.com)
   browser, such as Gmail's unread inbox.
@@ -298,6 +298,9 @@ sourcefed monitor create --source-type github-issues --repo owner/name \
 sourcefed monitor create --source-type slack \
   --thread-url https://myteam.slack.com/archives/C0123/p1700000000000000
 
+sourcefed monitor create --source-type slack-mentions \
+  --mentions U078VACGWMC,U0BN1FNDNDA --name mentions
+
 sourcefed monitor create --source-type schedule --cron "0 2 * * *" \
   --timezone Asia/Kolkata --job nightly-audit --name nightly-audit
 
@@ -322,6 +325,11 @@ sourcefed monitor create --source-type yab \
 - **`slack`** takes `--thread-url`, or `--channel-id` with `--thread-ts`. A DM's
   `D…` `--channel-id` alone watches the DM's new top-level messages. It only
   reads; it never sends.
+- **`slack-mentions`** takes `--mentions U1,U2` (Slack user IDs) and sends every
+  workspace message mentioning one of them; `--from U3` narrows it to those
+  authors alone. Verified `app_mention` and `message` webhooks deliver it (one
+  message arrives once, however Slack splits it), and `search.messages` polling
+  catches up when webhooks were down. It only reads; it never sends.
 - **`schedule`** sends `schedule.fired` at each time of `--cron`, in the IANA
   `--timezone` or the Mac's own. Times that pass while the daemon is stopped or
   the Mac sleeps arrive as one `schedule.missed` with their count.
@@ -343,13 +351,18 @@ Set only the integrations you use, in the environment the daemon starts with.
 - **Slack:** `SOURCEFED_SLACK_TOKEN`, a bot or user token. The bot must be a
   member of each channel or DM it watches. The monitors on one token share a request
   budget; see [Slack polling](providers/slack/src/poll/README.md).
+  `slack-mentions` polling additionally needs `SOURCEFED_SLACK_USER_TOKEN`, a
+  user token, because workspace search cannot use the bot token.
 - **Yab:** no token. `SOURCEFED_YAB_COMMAND` names the Yab binary when it is not
   at `/Applications/yab.app/Contents/MacOS/yab`.
 - **Webhooks:** `SOURCEFED_GITHUB_WEBHOOK_SECRET` and
   `SOURCEFED_SLACK_SIGNING_SECRET`. With a secret set, monitors take webhooks
   first and poll when the webhook goes quiet. The daemon then also listens for
   webhooks alone on `SOURCEFED_WEBHOOK_HOST`:`SOURCEFED_WEBHOOK_PORT`,
-  `127.0.0.1:8788` by default, for a tunnel to point at.
+  `127.0.0.1:8788` by default, for a tunnel to point at. Hours-old Slack
+  deliveries replayed by the local Watchdog over loopback are accepted in place
+  of Slack's freshness check when they carry a valid `X-Watchdog-Trusted` HMAC
+  (`SOURCEFED_WATCHDOG_TRUST_FILE`, default `~/.config/watchdog/sourcefed-trust`).
 - **Daemon:** `http://127.0.0.1:18787` by default (`--host` and `--port`, or
   `SOURCEFED_DAEMON_HOST` and `SOURCEFED_DAEMON_PORT`). A non-loopback host
   requires `SOURCEFED_DAEMON_TOKEN`, which clients send as a bearer token.

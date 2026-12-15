@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 import type { MonitorRecord, MonitorSource } from "@sourcefed/core";
 import type { SlackSourceRecord } from "./types";
@@ -330,6 +334,129 @@ describe("Slack request verification", () => {
       validSlackSignature(body, request, now, "test-signing-secret"),
       false,
     );
+  });
+  // The watchdog replays deliveries hours after Slack sent them, so freshness cannot be the gate.
+  function watchdogRequest(
+    body: string,
+    options: { hmacSecret: string; remote?: string; timestamp: string },
+  ): Request {
+    const headers: Record<string, string> = {
+      "x-slack-request-timestamp": options.timestamp,
+      "x-slack-signature": slackSignature(
+        body,
+        options.timestamp,
+        "test-signing-secret",
+      ),
+      "x-watchdog-trusted": createHmac("sha256", options.hmacSecret)
+        .update(body)
+        .digest("hex"),
+    };
+    if (options.remote !== undefined)
+      headers["x-sourcefed-remote-address"] = options.remote;
+    return new Request("http://localhost/webhooks/slack", {
+      method: "POST",
+      body,
+      headers,
+    });
+  }
+
+  function withTrustFile(secret: string | undefined, run: () => void): void {
+    const previous = process.env.SOURCEFED_WATCHDOG_TRUST_FILE;
+    const dir = mkdtempSync(join(tmpdir(), "sourcefed-watchdog-"));
+    try {
+      if (secret === undefined) {
+        process.env.SOURCEFED_WATCHDOG_TRUST_FILE = join(dir, "missing");
+      } else {
+        const file = join(dir, "sourcefed-trust");
+        writeFileSync(file, secret + "\n");
+        process.env.SOURCEFED_WATCHDOG_TRUST_FILE = file;
+      }
+      run();
+    } finally {
+      if (previous === undefined)
+        delete process.env.SOURCEFED_WATCHDOG_TRUST_FILE;
+      else process.env.SOURCEFED_WATCHDOG_TRUST_FILE = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("accepts a trusted loopback replay hours after Slack sent it", () => {
+    const body = JSON.stringify({ type: "event_callback", event_id: "EvOld" });
+    const timestamp = (nowSec - 7200).toString();
+    withTrustFile("watchdog-secret", () => {
+      for (const remote of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {
+        const request = watchdogRequest(body, {
+          hmacSecret: "watchdog-secret",
+          remote,
+          timestamp,
+        });
+        assert.equal(
+          validSlackSignature(body, request, now, "test-signing-secret"),
+          true,
+          remote,
+        );
+      }
+    });
+  });
+
+  test("rejects a wrong watchdog HMAC even with a valid Slack signature", () => {
+    const body = JSON.stringify({ type: "event_callback", event_id: "EvOld" });
+    const timestamp = (nowSec - 7200).toString();
+    withTrustFile("watchdog-secret", () => {
+      const request = watchdogRequest(body, {
+        hmacSecret: "wrong-secret",
+        remote: "127.0.0.1",
+        timestamp,
+      });
+      assert.equal(
+        validSlackSignature(body, request, now, "test-signing-secret"),
+        false,
+      );
+    });
+  });
+
+  test("rejects a trusted HMAC from a non-loopback address", () => {
+    const body = JSON.stringify({ type: "event_callback", event_id: "EvOld" });
+    const timestamp = (nowSec - 7200).toString();
+    withTrustFile("watchdog-secret", () => {
+      for (const remote of [undefined, "203.0.113.9"] as const) {
+        const request = watchdogRequest(body, {
+          hmacSecret: "watchdog-secret",
+          remote,
+          timestamp,
+        });
+        assert.equal(
+          validSlackSignature(body, request, now, "test-signing-secret"),
+          false,
+          String(remote),
+        );
+      }
+    });
+  });
+
+  test("without a trust file the Slack check decides, as before", () => {
+    const body = JSON.stringify({ type: "event_callback", event_id: "EvOld" });
+    withTrustFile(undefined, () => {
+      const stale = watchdogRequest(body, {
+        hmacSecret: "watchdog-secret",
+        remote: "127.0.0.1",
+        timestamp: (nowSec - 7200).toString(),
+      });
+      assert.equal(
+        validSlackSignature(body, stale, now, "test-signing-secret"),
+        false,
+      );
+
+      const fresh = watchdogRequest(body, {
+        hmacSecret: "wrong-secret",
+        remote: "127.0.0.1",
+        timestamp: nowSec.toString(),
+      });
+      assert.equal(
+        validSlackSignature(body, fresh, now, "test-signing-secret"),
+        true,
+      );
+    });
   });
 });
 

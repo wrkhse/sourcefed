@@ -92,7 +92,7 @@ describe("a timer across a restart", () => {
       store,
       sink,
       sources: { timer: timerAt(clock) },
-      sourceForWebhookPath: () => undefined,
+      sourcesForWebhookPath: () => [],
     });
   }
 

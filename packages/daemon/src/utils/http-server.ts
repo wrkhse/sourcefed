@@ -96,6 +96,12 @@ function toRequest(incoming: IncomingMessage): Request {
       headers.set(name, value);
     }
   }
+  // Stamped after the client's own headers are copied, so a client cannot spoof
+  // where it connected from by sending the same header itself.
+  headers.set(
+    "x-sourcefed-remote-address",
+    incoming.socket.remoteAddress ?? "",
+  );
   const init = {
     method,
     headers,

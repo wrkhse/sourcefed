@@ -185,7 +185,7 @@ async function runtimeWith(threads: number): Promise<{
       },
     },
     sources: { slack: SlackMonitor },
-    sourceForWebhookPath: () => undefined,
+    sourcesForWebhookPath: () => [],
   });
   const records: MonitorRecord[] = [];
   for (let index = 1; index <= threads; index++) {
@@ -609,7 +609,7 @@ describe("Slack monitors under a rate limit", () => {
         },
       },
       sources: { slack: SlackMonitor },
-      sourceForWebhookPath: () => undefined,
+      sourcesForWebhookPath: () => [],
     });
     await runtime.service.create({
       name: "dm",
@@ -660,7 +660,7 @@ describe("Slack monitors under a rate limit", () => {
       store: new InMemoryMonitorStore(),
       sink: { deliver: async () => ({ ok: true }) },
       sources: { slack: SlackMonitor },
-      sourceForWebhookPath: () => undefined,
+      sourcesForWebhookPath: () => [],
     });
     for (let index = 1; index <= 12; index++) {
       await runtime.service.create({
@@ -738,7 +738,7 @@ describe("Slack monitors under a rate limit", () => {
         },
       },
       sources: { slack: SlackMonitor },
-      sourceForWebhookPath: () => undefined,
+      sourcesForWebhookPath: () => [],
     });
     const create = (
       name: string,

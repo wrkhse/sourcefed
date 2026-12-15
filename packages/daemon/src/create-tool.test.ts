@@ -45,6 +45,49 @@ describe("monitor_create tool schema", () => {
     assert.deepEqual(branch.required, ["type", "repo"]);
   });
 
+  test("the slack-mentions branch offers mentions and from", () => {
+    const schema = monitorCreateToolSchema() as {
+      properties: { source: { anyOf: Branch[] } };
+    };
+    const branch = schema.properties.source.anyOf.find(
+      (item) => item.properties.type.enum?.[0] === "slack-mentions",
+    );
+    if (!branch) assert.fail("slack-mentions branch");
+
+    const properties = branch.properties as unknown as Record<string, unknown>;
+    assert.deepEqual(properties.mentions, {
+      type: "array",
+      items: { type: "string", minLength: 1 },
+      minItems: 1,
+      description: "Slack user IDs to watch for mentions of",
+    });
+    assert.deepEqual(properties.from, {
+      type: "array",
+      items: { type: "string", minLength: 1 },
+      description:
+        "Only messages by these Slack user IDs trigger; omitted means anyone",
+    });
+    assert.deepEqual(branch.required, ["type", "mentions"]);
+  });
+
+  test("keeps slack-mentions ids intact when flattening a tool input", () => {
+    const input = {
+      name: "x",
+      source: {
+        type: "slack-mentions",
+        mentions: ["U078VACGWMC", "U0BN1FNDNDA"],
+        from: ["U999"],
+      },
+    };
+
+    assert.deepEqual(toDaemonCreateInput(input), {
+      name: "x",
+      sourceType: "slack-mentions",
+      mentions: ["U078VACGWMC", "U0BN1FNDNDA"],
+      from: ["U999"],
+    });
+  });
+
   test("flattens a tool input into the daemon's create input", () => {
     const input = {
       name: "PR #42",

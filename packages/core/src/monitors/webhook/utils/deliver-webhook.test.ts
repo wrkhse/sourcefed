@@ -78,7 +78,7 @@ function context(
   sink: MonitorEventSink,
   sources: MonitorSourceRegistry,
 ): MonitorContext {
-  return { service, sink, sources, sourceForWebhookPath: () => undefined };
+  return { service, sink, sources, sourcesForWebhookPath: () => [] };
 }
 
 async function createRecord(
@@ -106,7 +106,7 @@ function recordingSink(delivered: string[]): MonitorEventSink {
   };
 }
 
-/** The webhook path owner reaches core as the base Monitor, as sourceForWebhookPath returns it. */
+/** The webhook path owner reaches core as the base Monitor, as sourcesForWebhookPath returns it. */
 function pathSource<T extends { type: string; key: string }>(
   monitor: Monitor<T>,
 ): Monitor {
@@ -214,6 +214,34 @@ describe("webhook source-type routing", () => {
       1,
     );
     assert.deepEqual(delivered, ["alpha:key-1"]);
+  });
+
+  test("heartbeatWebhooks stamps monitors a matches predicate accepts, even when keys differ", async () => {
+    const service = new MonitorService(new InMemoryMonitorStore());
+    const alpha = new TestMonitor<AlphaSource>(
+      "alpha",
+      alphaSchema,
+      (_watched, next) => next.kind === "special",
+    );
+    const beta = new TestMonitor<BetaSource>("beta", betaSchema);
+    const current = context(service, recordingSink([]), { alpha, beta });
+    const first = await createRecord(service, "alpha", "key-1");
+    const second = await createRecord(service, "alpha", "key-2");
+    const other = await createRecord(service, "beta", "key-1");
+
+    await heartbeatWebhooks(
+      current,
+      pathSource(alpha),
+      { type: "alpha", key: "other" },
+      event({ type: "alpha", key: "other" }, { kind: "special" }),
+    );
+
+    assert.ok((await service.get(first.id))?.cursors.__webhookHeartbeatAt);
+    assert.ok((await service.get(second.id))?.cursors.__webhookHeartbeatAt);
+    assert.equal(
+      (await service.get(other.id))?.cursors.__webhookHeartbeatAt,
+      undefined,
+    );
   });
 
   test("heartbeatWebhooks selects the event source type and stamps only same-type monitors with the same key", async () => {

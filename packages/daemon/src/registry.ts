@@ -9,7 +9,7 @@ import { CoreFollowMonitor } from "@sourcefed/provider-core-follow";
 import { GithubIssuesMonitor, GithubMonitor } from "@sourcefed/provider-github";
 import { JiraMonitor, JiraQueryMonitor } from "@sourcefed/provider-jira";
 import { ScheduleMonitor } from "@sourcefed/provider-schedule";
-import { SlackMonitor } from "@sourcefed/provider-slack";
+import { SlackMentionsMonitor, SlackMonitor } from "@sourcefed/provider-slack";
 import { TimerMonitor } from "@sourcefed/provider-timer";
 import { YabMonitor } from "@sourcefed/provider-yab";
 
@@ -19,6 +19,7 @@ export const SOURCE_MAP: Record<string, Monitor<any>> = {
   github: GithubMonitor,
   "github-issues": GithubIssuesMonitor,
   slack: SlackMonitor,
+  "slack-mentions": SlackMentionsMonitor,
   yab: YabMonitor,
   schedule: ScheduleMonitor,
   timer: TimerMonitor,
@@ -55,12 +56,9 @@ export function sourceForInput(
   return source.build(input) as SourceInput;
 }
 
-export function sourceForWebhookPath(
-  pathname: string,
-): Monitor<any> | undefined {
-  const sources = Object.values(SOURCE_MAP);
-  for (const source of sources) {
-    if (source.webhook?.path === pathname) return source;
-  }
-  return undefined;
+/** Every source registered for a webhook path: several sources may share one path, and each parses its deliveries. */
+export function sourcesForWebhookPath(pathname: string): Monitor<any>[] {
+  return Object.values(SOURCE_MAP).filter(
+    (source) => source.webhook?.path === pathname,
+  );
 }

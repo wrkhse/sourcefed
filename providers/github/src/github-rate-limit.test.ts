@@ -222,7 +222,7 @@ function newRuntime(delivered: MonitorEvent[]): MonitorRuntime {
       },
     },
     sources: { github: GithubMonitor, "github-issues": GithubIssuesMonitor },
-    sourceForWebhookPath: () => undefined,
+    sourcesForWebhookPath: () => [],
   });
 }
 

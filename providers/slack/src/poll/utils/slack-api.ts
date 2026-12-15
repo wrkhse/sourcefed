@@ -92,6 +92,88 @@ export async function fetchSlackDm(
   });
 }
 
+export type SlackSearchRead = { messages: any[]; users: SlackUser[] };
+
+const SEARCH_PAGE_SIZE = "100";
+
+/**
+ * The newest messages mentioning each watched user, newest first. Searching needs a user
+ * token: the bot token cannot search a workspace it is not a member of. A priming read
+ * takes only the newest page per user, since everything older counts as already seen; a
+ * primed read pages until it reaches messages the cursor has seen, and must finish to be
+ * safe, like a DM's history.
+ */
+export async function fetchSlackMentionSearch(
+  http: Http,
+  now: () => Date,
+  mentions: string[],
+  request: SlackReadRequest,
+): Promise<SlackSearchRead | SourcePollDeferred> {
+  const token = process.env.SOURCEFED_SLACK_USER_TOKEN;
+  if (!token)
+    throw new PollSourceError(
+      "slack search.messages failed: SOURCEFED_SLACK_USER_TOKEN is not set",
+    );
+  const priming = request.after === undefined;
+  if (
+    !limiter.acquire(
+      now().getTime(),
+      token,
+      request.monitorId,
+      request.first === true,
+    )
+  )
+    return DEFERRED;
+
+  const messages: any[] = [];
+  let requested = false;
+  for (const mention of mentions) {
+    for (let page = 1; ; page += 1) {
+      if (requested && !limiter.charge(now().getTime(), token)) return DEFERRED;
+      requested = true;
+      const result = await slackApi(http, token, "search.messages", {
+        query: `<@${mention}>`,
+        sort: "timestamp",
+        sort_dir: "desc",
+        count: SEARCH_PAGE_SIZE,
+        page: String(page),
+      });
+      if (!result.ok) {
+        if (result.retryAfterSec !== undefined)
+          limiter.pause(
+            now().getTime(),
+            token,
+            result.retryAfterSec,
+            "search.messages",
+            request.monitorId,
+          );
+        if (result.retryAfterSec !== undefined) return DEFERRED;
+        throw new PollSourceError(
+          `slack search.messages failed: ${result.error}`,
+        );
+      }
+      const matches = Array.isArray(result.result.messages?.matches)
+        ? result.result.messages.matches
+        : [];
+      messages.push(...matches);
+      if (priming || messages.length >= 10_000) break;
+      const pageCount = result.result.messages?.pagination?.page_count;
+      if (typeof pageCount === "number") {
+        if (page >= pageCount) break;
+      } else if (matches.length < Number(SEARCH_PAGE_SIZE)) break;
+      if (
+        request.after !== undefined &&
+        matches.some(
+          (message: any) => Number(message.ts) <= Number(request.after),
+        )
+      )
+        break;
+    }
+    if (messages.length >= 10_000) break;
+  }
+  return { messages, users: await slackUsers(http, now, token) };
+}
+
 /** Forget the cached user lists and the request budgets, so a test starts from scratch. */
 export function resetSlackApi(next: SlackRateLimiter = defaultLimiter()): void {
   users.clear();

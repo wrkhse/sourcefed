@@ -83,6 +83,48 @@ describe("Sourcefed MCP", () => {
     mcp.close();
   });
 
+  test("creates a slack-mentions monitor with its ids", async () => {
+    const daemon = createDaemon();
+    const mcp = createSourcefedMcp(daemon);
+    const client = new Client(
+      { name: "sourcefed-test", version: "0.0.0" },
+      { versionNegotiation: { mode: "auto" } },
+    );
+    const transport = new StreamableHTTPClientTransport(
+      new URL("http://sourcefed.test/mcp"),
+      {
+        fetch: (url, init) => mcp.handler.fetch(new Request(url, init)),
+      },
+    );
+    try {
+      await client.connect(transport);
+      const created = parseToolResult(
+        await client.callTool({
+          name: "monitor_create",
+          arguments: {
+            name: "x",
+            source: {
+              type: "slack-mentions",
+              mentions: ["U078VACGWMC", "U0BN1FNDNDA"],
+              from: ["U999"],
+            },
+            target: { kind: "opencode-session", id: "ses_x" },
+          },
+        }),
+      ) as { ok: boolean; monitor: MonitorRecord };
+      assert.equal(created.ok, true);
+      assert.deepEqual(created.monitor.source, {
+        type: "slack-mentions",
+        mentions: ["U078VACGWMC", "U0BN1FNDNDA"],
+        from: ["U999"],
+      });
+    } finally {
+      await client.close();
+      mcp.close();
+      await daemon.stop();
+    }
+  });
+
   test("reuses a monitor for the same target and source", async () => {
     const daemon = createDaemon();
     const mcp = createSourcefedMcp(daemon);

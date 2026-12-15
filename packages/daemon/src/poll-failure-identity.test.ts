@@ -42,7 +42,7 @@ test("a provider's built bundle throws a poll failure the daemon recognises", as
     service: { get: async () => record },
     sink: { deliver: async () => ({ ok: true }) },
     sources: {},
-    sourceForWebhookPath: () => undefined,
+    sourcesForWebhookPath: () => [],
   } as unknown as MonitorContext;
 
   const failure = await monitor.poll!.run(context, monitor, record).then(
