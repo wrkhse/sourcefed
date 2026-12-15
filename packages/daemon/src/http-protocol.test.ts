@@ -139,3 +139,25 @@ async function eventsFrom(
     controller.abort();
   }
 }
+
+describe("the remote-address stamp", () => {
+  test("the server overwrites a client-sent remote address with the socket's", async () => {
+    const server = await serveHttp({
+      hostname: "127.0.0.1",
+      port: 0,
+      handler: (request: Request) =>
+        new Response(
+          request.headers.get("x-sourcefed-remote-address") ?? "missing",
+        ),
+    });
+    try {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`, {
+        headers: { "x-sourcefed-remote-address": "203.0.113.9" },
+      });
+      const stamped = await response.text();
+      assert.match(stamped, /^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/);
+    } finally {
+      await server.stop();
+    }
+  });
+});

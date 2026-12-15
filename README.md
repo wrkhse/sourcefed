@@ -359,7 +359,10 @@ Set only the integrations you use, in the environment the daemon starts with.
   `SOURCEFED_SLACK_SIGNING_SECRET`. With a secret set, monitors take webhooks
   first and poll when the webhook goes quiet. The daemon then also listens for
   webhooks alone on `SOURCEFED_WEBHOOK_HOST`:`SOURCEFED_WEBHOOK_PORT`,
-  `127.0.0.1:8788` by default, for a tunnel to point at.
+  `127.0.0.1:8788` by default, for a tunnel to point at. Hours-old Slack
+  deliveries replayed by the local Watchdog over loopback are accepted in place
+  of Slack's freshness check when they carry a valid `X-Watchdog-Trusted` HMAC
+  (`SOURCEFED_WATCHDOG_TRUST_FILE`, default `~/.config/watchdog/sourcefed-trust`).
 - **Daemon:** `http://127.0.0.1:18787` by default (`--host` and `--port`, or
   `SOURCEFED_DAEMON_HOST` and `SOURCEFED_DAEMON_PORT`). A non-loopback host
   requires `SOURCEFED_DAEMON_TOKEN`, which clients send as a bearer token.
