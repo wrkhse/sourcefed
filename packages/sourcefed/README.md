@@ -6,6 +6,13 @@ MCP server and the OpenCode and Pi plugins. The
 [repository README](https://github.com/wrkhse/sourcefed#readme) walks through
 watching a pull request, host setup, MCP and every source.
 
+This package is the shipped V1 line on main. The settled core, extensions and
+connections design is [RFC #56](https://github.com/wrkhse/sourcefed/issues/56),
+with Luau extensions and tack connections planned; the clean v2 line at
+865f461f is paused awaiting the owner's work order. The
+[root README status section](https://github.com/wrkhse/sourcefed#status) has
+the table.
+
 ## Install the CLI
 
 ```sh

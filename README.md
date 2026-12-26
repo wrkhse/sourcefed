@@ -19,6 +19,18 @@ A monitor watches one thing:
 - a feed you are signed in to in the [Yab](https://yetanotherbrowser.com)
   browser, such as Gmail's unread inbox.
 
+## Status
+
+| Layer       | Settled design                                                              | State                                                                                        |
+| ----------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Core        | a source event manager: takes in events from every source and feeds them on | TypeScript V1 daemon shipped on main; sourcefed-core prerelease core-v0.1.0-rc.1 implemented |
+| Extensions  | Luau sources; plugins such as Chauffeur's triage hook                       | Luau sources and plugins planned; the TypeScript source SDK and built-in sources ship in V1  |
+| Connections | tack: agent tools, MCP, CLI, client                                         | CLI, MCP and OpenCode/Pi plugins ship in V1; tack-built agent tools and client planned       |
+
+The settled design comes from the project's [PHILOSOPHY] table. [RFC #56] is the
+approved master RFC for core, extensions and connections. The clean v2 line at
+865f461f is paused awaiting the owner's work order; V1 remains live on main.
+
 ![The agent creates a monitor for its PR; CI fails on GitHub; sourcefed delivers the failing log and the agent fixes, tests and pushes](docs/media/ci-failure.gif)
 
 ![The agent creates a monitor for its PR; a reviewer comments; sourcefed delivers the comment and the agent makes the change and pushes](docs/media/review-comment.gif)
@@ -29,31 +41,18 @@ the comment and sourcefed's delivery are real. Waiting time is sped up.</sub>
 
 ## Design
 
-Sourcefed is three rings: a daemon at the centre holds time and state, sources
-turn the outside world into events, and connections create monitors and receive
-their events from outside.
+Sourcefed is three nested layers. Core is a source event manager: it takes in
+events from every source and feeds them on. Extensions add Luau sources and
+plugins, such as Chauffeur's triage hook. Connections are tack: agent tools,
+MCP, CLI and client. Each layer sits inside the next.
 
 ```mermaid
 flowchart TB
-    subgraph Connections["Connections"]
-        Client["client, CLI, MCP and agent tools"]
-        Plugins["SDK plugins<br/>Chauffeur triage"]
+    subgraph Connections["tack: agent tools, MCP, CLI, client"]
+        subgraph Extensions["Luau sources, plugins"]
+            Core["source event manager"]
+        end
     end
-    subgraph Core["Core: the daemon, built with tack"]
-        Clock["clock"]
-        State["monitor state"]
-        Queue["queue and delivery"]
-    end
-    subgraph Sources["Sources: defineSource"]
-        Built["built-in sources"]
-        Saved["folder sources"]
-    end
-
-    Client -- "create monitors, ack events" --> Core
-    Plugins -- "hook into events" --> Core
-    Core -- "poll when due" --> Sources
-    Sources -- "emit events" --> Core
-    Core -- "deliver events" --> Client
 ```
 
 ### Core
@@ -67,7 +66,10 @@ wait is `due − Date.now()`, computed when the timer is armed, so lateness
 never adds up; no wait is longer than ten seconds, so a monitor that came due
 in a Mac's sleep runs once within ten seconds of the wake.
 
-### Sources
+### Extensions
+
+The folder-loaded TypeScript definitions below are the shipped V1 path; Luau
+sources in barn stalls are the planned v2 extension.
 
 A source is one object: a `name`, the `input` a monitor is created with, the
 `state` it keeps between polls, and `poll`. The daemon loads sources from
@@ -118,6 +120,9 @@ the same name and input are the same monitor. Returning the old state emits
 nothing; a thrown error appears on the monitor and leaves its state unchanged.
 
 ### Connections
+
+The CLI, MCP and agent tools below are the shipped V1 connections; tack-built
+connections are planned.
 
 The client, CLI, MCP and agent tools create monitors and receive their events;
 SDK plugins, such as Chauffeur's triage, hook into the daemon's flow and see
@@ -374,10 +379,12 @@ channel. MIT licensed; see [LICENSE](LICENSE).
 ## Roadmap
 
 - [ ] Load source plugins from outside the package
-- [ ] The daemon, sources and connections as three rings
-      ([RFC #56](https://github.com/wrkhse/sourcefed/issues/56))
+- [ ] Core, extensions and connections as the settled design ([RFC #56])
 - [ ] Sources as Luau modules on a Rust host, reached through tack
       ([workhorse#56](https://github.com/wrkhse/workhorse/issues/56))
+
+The v2 line at 865f461f is paused awaiting the owner's work order, and
+[RFC #56] records the planned Luau sources, plugins and tack connections.
 
 ## More
 
@@ -390,10 +397,14 @@ channel. MIT licensed; see [LICENSE](LICENSE).
   - [the source SDK](packages/sdk/README.md)
   - [the timer source](providers/timer/README.md)
   - [source plugins](docs/source-plugins/)
-- [The three-ring design](https://github.com/wrkhse/sourcefed/issues/56): the
-  daemon, sources and connections, built on tack's
+- [The approved core, extensions and connections design][RFC #56]: the source
+  event manager, Luau extensions and tack connections, built on tack's
   [daemon](https://github.com/wrkhse/tack/issues/20),
   [client](https://github.com/wrkhse/tack/issues/17) and
-  [SDK](https://github.com/wrkhse/tack/issues/23) modules
+  [SDK](https://github.com/wrkhse/tack/issues/23) modules. The v2 line at
+  865f461f is paused.
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
+
+[RFC #56]: https://github.com/wrkhse/sourcefed/issues/56
+[PHILOSOPHY]: https://github.com/wrkhse/workhorse/blob/main/PHILOSOPHY.md
