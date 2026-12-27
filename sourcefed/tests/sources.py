@@ -1,4 +1,4 @@
-"""Replays polls recorded from today's Sourcefed against ours, with a curl and a Yab of our own.
+"""Replays recorded polls against our sources, with a curl and a Yab of our own.
 
     python3 test/sources.py <folder from build.sh>
 """

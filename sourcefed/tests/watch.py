@@ -200,7 +200,7 @@ def fields(h):
 
 
 def webhooks(h):
-    """The deliveries recorded from today's Sourcefed; Slack's are signed again, since theirs are too old by now."""
+    """Recorded deliveries; Slack's are signed again, since their own signatures are too old by now."""
     port = random.randrange(20000, 60000)
     secrets = json.loads((Path(__file__).parent / "webhooks.json").read_text())
     for kind, form in secrets.items():
