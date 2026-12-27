@@ -1,6 +1,6 @@
 """Replays recorded polls against our sources, with a curl and a Yab of our own.
 
-    python3 test/sources.py <folder from build.sh>
+    python3 plugins/sourcefed/tests/sources.py <folder from build.sh>
 """
 import json, os, shutil, sys, tempfile
 from pathlib import Path
@@ -112,7 +112,7 @@ def main():
         for name in ("github", "slack", "jira", "jira-user"): (home / "tack" / "tokens" / name).write_text(f"{name}-secret\n")
         (home / "tack" / "access").mkdir()
         (home / "tack" / "access/sourcefed.json").write_text(json.dumps({"sites": SITES, "programs": {"yab": ["yab"]}, "settings": {"jira": "https://jira.example"}}))
-        for file in sorted((HERE / "recorded").glob("*.json")):
+        for file in sorted((HERE / "fixtures/polls").glob("*.json")):
             for case in json.loads(file.read_text())["cases"]:
                 total += 1
                 wrong = replay(home, file.stem, case)
