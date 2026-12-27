@@ -1,4 +1,4 @@
-export interface YabCursor {
+export interface EmailCursor {
   primed: boolean;
   seenIds: string[];
 }

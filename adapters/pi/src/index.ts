@@ -28,7 +28,7 @@ const SOURCE_ICONS: Record<string, string> = {
   github: "󰊤",
   "github-issues": "󰊤",
   slack: "󰒱",
-  yab: "󰖟",
+  email: "󰇮",
   schedule: "󰃰",
   timer: "󰔛",
 };
@@ -67,7 +67,7 @@ export default async function sourcefedExtension(
     name: "sourcefed_monitor_create",
     label: "Sourcefed monitor create",
     description:
-      "Create or reuse a Jira issue, Jira query, GitHub PR, GitHub issues, Slack thread, Slack DM, schedule, timer (once in 20m or at a time, or every 45m), or Yab feed monitor for the current Pi session. Pick one source by its type and give only that source's fields.",
+      "Create or reuse a Jira issue, Jira query, GitHub PR, GitHub issues, Slack thread, Slack DM, schedule, timer (once in 20m or at a time, or every 45m), or email inbox monitor for the current Pi session. Pick one source by its type and give only that source's fields.",
     parameters: Type.Unsafe<MonitorCreateToolInput>(monitorCreateToolSchema()),
     execute: async (_toolCallID, input, _signal, _onUpdate, ctx) => {
       const request = toDaemonCreateInput(input) as unknown as Record<

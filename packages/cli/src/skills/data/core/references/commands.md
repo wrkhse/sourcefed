@@ -28,7 +28,7 @@ sourcefed skills path [name]                Print skill directory path
 
 ```text
 --name NAME           Human-readable monitor name (defaults to the source type)
---source-type TYPE    jira | jira-query | github | github-issues | slack | slack-mentions | yab | schedule | timer
+--source-type TYPE    jira | jira-query | github | github-issues | slack | slack-mentions | email | schedule | timer
 --issue-key KEY       Jira issue key (jira)
 --jql QUERY           A bounded JQL query (jira-query)
 --repo OWNER/NAME     GitHub repository (github)
@@ -43,16 +43,16 @@ sourcefed skills path [name]                Print skill directory path
 --thread-url URL      Slack thread URL (slack)
 --mentions U1,U2      Slack user IDs whose mentions trigger (slack-mentions)
 --from U1,U2          Only these Slack authors trigger (slack-mentions)
---url URL             Atom, RSS or JSON feed URL read through Yab (yab)
---space NAME          Yab space whose sign-ins to use (yab)
+--account ADDRESS     Gmail or Google Workspace inbox to watch (email)
+--profile NAME        Ardia profile it is signed in to; default the first (email)
 --cron EXPR           A cron expression, e.g. "0 2 * * *" (schedule)
 --job NAME            The job's name, carried by each event (schedule, timer)
 --in DURATION         Fire once after this long, e.g. 20m, 1h30m, 2d (timer)
 --at TIME             Fire once at this time, e.g. 2026-11-19T15:00 (timer)
 --every DURATION      Fire each period from now, e.g. 45m (timer)
 --timezone ZONE       An IANA time zone; the Mac's own when left out (schedule, timer)
---match REGEX         Only deliver entries matching this case-insensitive regex (yab)
---exclude REGEX       Skip entries matching this case-insensitive regex (yab)
+--match REGEX         Only deliver emails matching this case-insensitive regex (email)
+--exclude REGEX       Skip emails matching this case-insensitive regex (email)
 --poll-interval-sec N Poll interval in seconds (min 15; default 60, schedule and timer 15)
 --target-kind KIND    Target kind for ownership scoping (default: cli)
 --target-id ID        Target id for ownership scoping (default: hostname)
@@ -86,7 +86,7 @@ SOURCEFED_GITHUB_REQUESTS_PER_MINUTE
                                 GitHub REST and GraphQL requests a minute, each, shared by the monitors on one token (default 30, max 75)
 SOURCEFED_GITHUB_WEBHOOK_SECRET GitHub webhook secret (enables webhooks)
 SOURCEFED_SLACK_SIGNING_SECRET  Slack signing secret (enables webhooks)
-SOURCEFED_YAB_COMMAND           Yab binary for yab monitors (default /Applications/yab.app/Contents/MacOS/yab)
+SOURCEFED_ARDIA_COMMAND         ardia CLI for email monitors (default ~/.local/bin/ardia)
 SOURCEFED_SKILLS_DIR            Override the bundled skills directory
 ```
 

@@ -137,11 +137,11 @@ A source never starts a process: it names a server the host runs and calls one
 of its tools, and gets the tool's text parts joined by newlines.
 
 ```ts
-const page = await mcp.call("yab", "fetch", { url: source.url, html: true });
+const text = await mcp.call("ardia", "browser_repl", { code, full: true });
 ```
 
-Yab is the host's only server. `hostMcpServers` runs it from
-`SOURCEFED_YAB_COMMAND`, read at each call, or the app's own binary, with a
+Ardia is the host's only server. `hostMcpServers` runs it from
+`SOURCEFED_ARDIA_COMMAND`, read at each call, or `~/.local/bin/ardia`, with a
 45 s limit per call. `stdioMcp` speaks MCP over stdio and starts one process
 per call, stopped once the call settles, so nothing stays connected between
 polls.

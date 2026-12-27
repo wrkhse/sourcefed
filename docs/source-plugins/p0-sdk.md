@@ -86,7 +86,8 @@ provider's golden replay.
 ### The seven ports
 
 Each provider is a definition in its own package under its exported name. All
-fixtures are recorded from `0a1a5e7`.
+fixtures are recorded from `0a1a5e7`. The `yab` source and its fixture were later
+removed in favour of `email`.
 
 | Source        | Cases               | Fixture                                          |
 | ------------- | ------------------- | ------------------------------------------------ |

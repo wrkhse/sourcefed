@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { homedir } from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, mock, test } from "node:test";
 import {
@@ -504,23 +506,23 @@ describe("stdioMcp", () => {
 });
 
 describe("hostMcpServers", () => {
-  test("runs yab from SOURCEFED_YAB_COMMAND, read at each call", () => {
-    const previous = process.env.SOURCEFED_YAB_COMMAND;
+  test("runs ardia from SOURCEFED_ARDIA_COMMAND, read at each call", () => {
+    const previous = process.env.SOURCEFED_ARDIA_COMMAND;
 
     try {
-      delete process.env.SOURCEFED_YAB_COMMAND;
-      assert.deepEqual(hostMcpServers("yab"), {
-        command: "/Applications/yab.app/Contents/MacOS/yab",
-        args: ["mcp"],
+      delete process.env.SOURCEFED_ARDIA_COMMAND;
+      assert.deepEqual(hostMcpServers("ardia"), {
+        command: path.join(homedir(), ".local/bin/ardia"),
+        args: ["--session", "sourcefed", "mcp"],
         timeoutMs: 45_000,
       });
 
-      process.env.SOURCEFED_YAB_COMMAND = "/tmp/fake-yab";
-      assert.equal(hostMcpServers("yab")?.command, "/tmp/fake-yab");
+      process.env.SOURCEFED_ARDIA_COMMAND = "/tmp/fake-ardia";
+      assert.equal(hostMcpServers("ardia")?.command, "/tmp/fake-ardia");
       assert.equal(hostMcpServers("other"), undefined);
     } finally {
-      if (previous === undefined) delete process.env.SOURCEFED_YAB_COMMAND;
-      else process.env.SOURCEFED_YAB_COMMAND = previous;
+      if (previous === undefined) delete process.env.SOURCEFED_ARDIA_COMMAND;
+      else process.env.SOURCEFED_ARDIA_COMMAND = previous;
     }
   });
 });

@@ -1,7 +1,7 @@
 {
-  "name": "@sourcefed/provider-yab",
-  "version": "0.2.0",
-  "description": "Yab feed monitor provider for Sourcefed.",
+  "name": "@sourcefed/provider-email",
+  "version": "0.1.0",
+  "description": "Email monitor provider for Sourcefed.",
   "license": "MIT",
   "type": "module",
   "exports": {

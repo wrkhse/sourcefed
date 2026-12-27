@@ -48,7 +48,7 @@ const PACKAGES = [
   "providers/jira",
   "providers/github",
   "providers/slack",
-  "providers/yab",
+  "providers/email",
   "providers/schedule",
   "providers/timer",
   "providers/core-follow",
