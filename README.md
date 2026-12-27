@@ -16,8 +16,7 @@ A monitor watches one thing:
 - a Jira issue, or the issues matching a JQL query;
 - a Slack thread or DM, or every Slack message mentioning people you name;
 - a cron schedule;
-- a feed you are signed in to in the [Yab](https://yetanotherbrowser.com)
-  browser, such as Gmail's unread inbox.
+- a Gmail or Google Workspace inbox you are signed in to in the Ardia browser.
 
 ![The agent creates a monitor for its PR; CI fails on GitHub; sourcefed delivers the failing log and the agent fixes, tests and pushes](docs/media/ci-failure.gif)
 
@@ -304,8 +303,7 @@ sourcefed monitor create --source-type slack-mentions \
 sourcefed monitor create --source-type schedule --cron "0 2 * * *" \
   --timezone Asia/Kolkata --job nightly-audit --name nightly-audit
 
-sourcefed monitor create --source-type yab \
-  --url https://mail.google.com/mail/u/0/feed/atom --space Personal \
+sourcefed monitor create --source-type email --account you@example.com \
   --match "interview|offer" --name inbox
 ```
 
@@ -333,9 +331,12 @@ sourcefed monitor create --source-type yab \
 - **`schedule`** sends `schedule.fired` at each time of `--cron`, in the IANA
   `--timezone` or the Mac's own. Times that pass while the daemon is stopped or
   the Mac sleeps arrive as one `schedule.missed` with their count.
-- **`yab`** reads an Atom, RSS or JSON feed through Yab, with the sign-ins of
-  its `--space`. `--match` and `--exclude` are case-insensitive regexes over
-  each entry's title, summary and author. Yab must be running.
+- **`email`** sends each new unread email in the `--account` inbox, a Gmail or
+  Google Workspace address signed in to in Ardia. `--profile` names the Ardia
+  profile when it is not the first. `--match` and `--exclude` are
+  case-insensitive regexes over each email's subject, preview and sender. Each
+  poll reads the 20 newest unread emails; more than that between polls are
+  missed. Ardia must be running.
 
 ## Configure
 
@@ -353,8 +354,8 @@ Set only the integrations you use, in the environment the daemon starts with.
   budget; see [Slack polling](providers/slack/src/poll/README.md).
   `slack-mentions` polling additionally needs `SOURCEFED_SLACK_USER_TOKEN`, a
   user token, because workspace search cannot use the bot token.
-- **Yab:** no token. `SOURCEFED_YAB_COMMAND` names the Yab binary when it is not
-  at `/Applications/yab.app/Contents/MacOS/yab`.
+- **Email:** no token. `SOURCEFED_ARDIA_COMMAND` names the `ardia` CLI when it is
+  not at `~/.local/bin/ardia`.
 - **Webhooks:** `SOURCEFED_GITHUB_WEBHOOK_SECRET` and
   `SOURCEFED_SLACK_SIGNING_SECRET`. With a secret set, monitors take webhooks
   first and poll when the webhook goes quiet. The daemon then also listens for

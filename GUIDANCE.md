@@ -1,6 +1,6 @@
 # sourcefed monitors
 
-Monitors watch a Jira issue, GitHub PR, Slack thread, a timer, or a feed read through Yab and bring new events
+Monitors watch a Jira issue, GitHub PR, Slack thread, a timer, or an email inbox and bring new events
 into this session.
 
 Create one with `monitor_create` when:
@@ -11,9 +11,9 @@ Create one with `monitor_create` when:
   (reviews, comments, CI failures, conflicts, merge or close);
 - you were given a Slack thread: `{ name: "<thread>", source: { type: "slack", threadUrl: "<url>" } }`
   (new messages; read-only, never replies);
-- the user wants new entries of a feed they are signed in to in Yab (unread Gmail, a job board's RSS):
-  `{ name: "<feed>", source: { type: "yab", url: "https://mail.google.com/mail/u/0/feed/atom", space: "Personal", match: "interview|offer" } }`
-  (each new entry; `match`/`exclude` are case-insensitive regexes; Yab must be running);
+- the user wants to hear about new email in a Gmail or Google Workspace inbox they are signed in to in Ardia:
+  `{ name: "<inbox>", source: { type: "email", account: "you@example.com", match: "interview|offer" } }`
+  (each new unread email; `match`/`exclude` are case-insensitive regexes; `profile` names the Ardia profile when it is not the first; Ardia must be running);
 - you need to come back to something later: `{ name: "<job>", source: { type: "timer", job: "check the deploy", in: "20m" } }`
   (once with `in` or `at`, or each period with `every: "45m"`; a one-shot ends once it fires).
 

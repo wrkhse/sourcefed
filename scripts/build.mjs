@@ -25,8 +25,8 @@ const ENTRIES = [
     outfile: "providers/slack/dist/index.js",
   },
   {
-    entry: "providers/yab/src/index.ts",
-    outfile: "providers/yab/dist/index.js",
+    entry: "providers/email/src/index.ts",
+    outfile: "providers/email/dist/index.js",
   },
   {
     entry: "providers/schedule/src/index.ts",

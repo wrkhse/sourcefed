@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { homedir } from "node:os";
+import path from "node:path";
 
 /** Why a tool call failed, in the terms a source's own message needs. */
 export type McpFailure =
@@ -92,19 +94,20 @@ export type McpSpawn = (command: string, args: readonly string[]) => McpChild;
 const spawnStdio: McpSpawn = (command, args) =>
   spawn(command, [...args], { stdio: ["pipe", "pipe", "pipe"] });
 
-const DEFAULT_YAB_COMMAND = "/Applications/yab.app/Contents/MacOS/yab";
+const DEFAULT_ARDIA_COMMAND = path.join(homedir(), ".local/bin/ardia");
 
 /**
- * The MCP servers the host runs, by name. Yab is the only one: its command is
- * SOURCEFED_YAB_COMMAND, read at each call, or the app's own binary. The daemon will take this
+ * The MCP servers the host runs, by name. Ardia is the only one: its command is
+ * SOURCEFED_ARDIA_COMMAND, read at each call, or the CLI where Ardia installs it. The session is
+ * named because Ardia leaves a process running for each unnamed one. The daemon will take this
  * table from the owner's configuration.
  */
 export function hostMcpServers(name: string): McpServer | undefined {
-  if (name !== "yab") return undefined;
+  if (name !== "ardia") return undefined;
 
   return {
-    command: process.env.SOURCEFED_YAB_COMMAND || DEFAULT_YAB_COMMAND,
-    args: ["mcp"],
+    command: process.env.SOURCEFED_ARDIA_COMMAND || DEFAULT_ARDIA_COMMAND,
+    args: ["--session", "sourcefed", "mcp"],
     timeoutMs: 45_000,
   };
 }

@@ -1,12 +1,12 @@
 ---
 name: core
-description: Core sourcefed usage guide. Read this before creating monitors. Covers monitor creation per source (Jira issue, GitHub PR, Slack thread, Yab feed, schedule, timer), event delivery and acknowledgement semantics, daemon modes, CLI usage, and troubleshooting. Use when the user asks to watch or monitor a Jira ticket, GitHub PR, Slack thread, a feed or inbox they are signed in to in Yab, to be reminded once or at intervals, or when sourcefed monitor events arrive in the session.
+description: Core sourcefed usage guide. Read this before creating monitors. Covers monitor creation per source (Jira issue, GitHub PR, Slack thread, email inbox, schedule, timer), event delivery and acknowledgement semantics, daemon modes, CLI usage, and troubleshooting. Use when the user asks to watch or monitor a Jira ticket, GitHub PR, Slack thread, an email inbox, to be reminded once or at intervals, or when sourcefed monitor events arrive in the session.
 ---
 
 # Sourcefed core
 
 Sourcefed lets you create **monitors** that watch a Jira issue, GitHub PR,
-Slack thread or direct-message conversation, a cron schedule, a timer, or a feed read through Yab, and route NEW events into the session you're currently working in,
+Slack thread or direct-message conversation, a cron schedule, a timer, or an email inbox, and route NEW events into the session you're currently working in,
 so you can react to them as they happen.
 
 Every monitor is detect-only: it routes events into the session and never
@@ -26,7 +26,7 @@ only that source's fields.
 - **Timer**: `monitor_create({ name: "deploy", source: { type: "timer", job: "check the deploy", in: "20m" } })`; or `at: "2026-11-19T15:00"`, or `every: "45m"`
 - **Slack thread**: `monitor_create({ name: "thread", source: { type: "slack", threadUrl: "<thread-url>" } })`
 - **Whole Slack DM**: `monitor_create({ name: "DM with Alex", source: { type: "slack", channelId: "D0123456789" } })`
-- **Yab feed**: `monitor_create({ name: "inbox", source: { type: "yab", url: "https://mail.google.com/mail/u/0/feed/atom", space: "Personal", match: "interview|offer", exclude: "newsletter" } })`
+- **Email**: `monitor_create({ name: "inbox", source: { type: "email", account: "you@example.com", match: "interview|offer", exclude: "newsletter" } })`
 
 You will be notified of:
 
@@ -49,13 +49,13 @@ You will be notified of:
 - **Slack thread**: new replies in the thread.
 - **Slack DM**: new top-level messages in the DM. Slack monitors are always detect-only
   and never reply.
-- **Yab feed**: each new entry of an Atom, RSS or JSON feed, read through the user's Yab
-  browser with their sign-ins (so private feeds like Gmail's unread-inbox feed work).
-  `space` picks the Yab space; `match`/`exclude` are case-insensitive regexes over the
-  entry's title, summary and author. Yab must be running.
+- **Email**: each new unread email in a Gmail or Google Workspace inbox, read through the
+  user's Ardia browser with their sign-ins. `profile` picks the Ardia profile when it is not
+  the first; `match`/`exclude` are case-insensitive regexes over the email's subject,
+  preview and sender. Ardia must be running.
 
 GitHub and Slack use webhook delivery when configured and fall back to polling
-when unavailable. Jira, Yab, schedules and timers always use polling; schedules and
+when unavailable. Jira, email, schedules and timers always use polling; schedules and
 timers check every 15 seconds by default. You can lower `pollIntervalSec`
 (min 15) for time-sensitive work, but prefer the default to avoid hammering
 APIs.

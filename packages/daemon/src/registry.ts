@@ -6,12 +6,12 @@ import type {
   SourceInput,
 } from "@sourcefed/core";
 import { CoreFollowMonitor } from "@sourcefed/provider-core-follow";
+import { EmailMonitor } from "@sourcefed/provider-email";
 import { GithubIssuesMonitor, GithubMonitor } from "@sourcefed/provider-github";
 import { JiraMonitor, JiraQueryMonitor } from "@sourcefed/provider-jira";
 import { ScheduleMonitor } from "@sourcefed/provider-schedule";
 import { SlackMentionsMonitor, SlackMonitor } from "@sourcefed/provider-slack";
 import { TimerMonitor } from "@sourcefed/provider-timer";
-import { YabMonitor } from "@sourcefed/provider-yab";
 
 export const SOURCE_MAP: Record<string, Monitor<any>> = {
   jira: JiraMonitor,
@@ -20,7 +20,7 @@ export const SOURCE_MAP: Record<string, Monitor<any>> = {
   "github-issues": GithubIssuesMonitor,
   slack: SlackMonitor,
   "slack-mentions": SlackMentionsMonitor,
-  yab: YabMonitor,
+  email: EmailMonitor,
   schedule: ScheduleMonitor,
   timer: TimerMonitor,
 };

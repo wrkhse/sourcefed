@@ -63,7 +63,7 @@ dry runs produce evidence but cannot authorize publication.
   tools, create a fixture monitor, read its resource, acknowledge an absent event
   idempotently and close. `scripts/e2e/mcp.mjs` owns both gates.
 - **Provider polling:** Jira, GitHub and Slack use deterministic local HTTP
-  fixtures; Yab uses a local stdio MCP fixture. Verify new events and cursor
+  fixtures; email uses a local stdio MCP fixture. Verify new events and cursor
   updates. **Webhooks:** signed GitHub and Slack requests cross a local HTTP
   server and verify signature rejection, delivery, replay deduplication, cursor
   persistence and acknowledgement. Jira exposes polling, not a webhook API.

@@ -5,8 +5,8 @@ export type MonitorCreateInput = {
   channelId?: string;
   threadTs?: string;
   threadUrl?: string;
-  url?: string;
-  space?: string;
+  account?: string;
+  profile?: string;
   match?: string;
   exclude?: string;
   labels?: string[];
