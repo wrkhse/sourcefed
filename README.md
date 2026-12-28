@@ -39,7 +39,7 @@ flowchart TB
         Client["client, CLI, MCP and agent tools"]
         Plugins["SDK plugins<br/>Chauffeur triage"]
     end
-    subgraph Core["Core: the daemon, built with tack"]
+    subgraph Core["Core: the daemon"]
         Clock["clock"]
         State["monitor state"]
         Queue["queue and delivery"]
@@ -58,8 +58,7 @@ flowchart TB
 
 ### Core
 
-The daemon is built with tack's daemon module. It owns the clock, each
-monitor's state, the queue and delivery; a source never starts a timer or
+The daemon owns the clock, each monitor's state, the queue and delivery; a source never starts a timer or
 touches the queue. It keeps one timer, armed for the earliest instant any
 monitor is due on the wall clock. A polling source is due `every` seconds
 after its last poll, and a clock source names its own `next` instant. Each
@@ -376,7 +375,9 @@ channel. MIT licensed; see [LICENSE](LICENSE).
 - [ ] Load source plugins from outside the package
 - [ ] The daemon, sources and connections as three rings
       ([RFC #56](https://github.com/wrkhse/sourcefed/issues/56))
-- [ ] Sources as Luau modules on a Rust host, reached through tack
+- [ ] Rewrite sourcefed in [Blood](https://github.com/anomalyco/blood) as a
+      [tack](https://github.com/wrkhse/tack) plugin, in this repository. This
+      replaces the plan for Luau sources on a Rust host
       ([workhorse#56](https://github.com/wrkhse/workhorse/issues/56))
 
 ## More
@@ -391,9 +392,6 @@ channel. MIT licensed; see [LICENSE](LICENSE).
   - [the timer source](providers/timer/README.md)
   - [source plugins](docs/source-plugins/)
 - [The three-ring design](https://github.com/wrkhse/sourcefed/issues/56): the
-  daemon, sources and connections, built on tack's
-  [daemon](https://github.com/wrkhse/tack/issues/20),
-  [client](https://github.com/wrkhse/tack/issues/17) and
-  [SDK](https://github.com/wrkhse/tack/issues/23) modules
+  daemon, sources and connections
 - [Changelog](CHANGELOG.md)
 - [Contributing](CONTRIBUTING.md)
