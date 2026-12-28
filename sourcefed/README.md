@@ -61,7 +61,7 @@ stateDiagram-v2
     waiting --> sent: in the session
 ```
 
-- **[Chauffeur](chauffeur.md) can drop an event,** if it is installed. Without it, every event arrives.
+- **[Chauffeur](../chauffeur) can drop an event,** if it is installed. Without it, every event arrives.
 - **When OpenCode is off, the event waits** and arrives when the project is opened again.
 - **Events lose their content after 30 days.**
 

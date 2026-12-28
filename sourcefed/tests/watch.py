@@ -1,6 +1,6 @@
 """Sources in the real daemon, against a web server of our own: hostile, rate limited, failing, woken, finished and killed.
 
-    python3 test/watch.py <folder from build.sh> [part ...]
+    python3 plugins/sourcefed/tests/watch.py <folder from build.sh> [part ...]
 """
 import hashlib, hmac, http.client, http.server, json, os, random, re, shutil, signal, socket, sqlite3, sys, tempfile, threading, time
 from pathlib import Path
@@ -202,11 +202,11 @@ def fields(h):
 def webhooks(h):
     """Recorded deliveries; Slack's are signed again, since their own signatures are too old by now."""
     port = random.randrange(20000, 60000)
-    secrets = json.loads((Path(__file__).parent / "webhooks.json").read_text())
+    secrets = json.loads((Path(__file__).parent / "fixtures/webhooks.json").read_text())
     for kind, form in secrets.items():
         (h.dir / f"home/tokens/{kind}-webhook").write_text(form["secret"] + "\n")
         # The same input as the real source, without its requests.
-        real = (Path(__file__).resolve().parent.parent / f"sourcefed/sources/{kind}.lua").read_text()
+        real = (Path(__file__).resolve().parent.parent / f"sources/{kind}.lua").read_text()
         (h.sources / f"{kind}.lua").write_text(re.sub(r"\nfunction poll\(.*?end\n", "\n", real, flags=re.S) + "\nfunction poll(input, cursor, now) local n = (cursor or 0) + 1 return { cursor = n, events = { { id = 'p', summary = n } } } end\n")
     inputs = {"seven": ("github", {"repo": "Example-Org/example-repo", "prNumber": 7}), "eight": ("github", {"repo": "example-org/example-repo", "prNumber": 8}),
               "thread": ("slack", {"channelId": "C123", "threadTs": "1700000000.000100"}), "dm": ("slack", {"channelId": "D999"}), "other": ("slack", {"channelId": "C124", "threadTs": "1"})}
@@ -244,7 +244,7 @@ def webhooks(h):
     time.sleep(2)
     got = h("events").splitlines()
     assert {n: sum(l.startswith(n + " ") for l in got) for n in inputs} == polls, got
-    print("ok the 8 recorded webhooks are accepted or refused as today, and wake only the watches they are about")
+    print("ok the 8 recorded webhooks are accepted or refused as they should be, and wake only the watches they are about")
 
     at = str(int(time.time()))
     body = json.dumps({"type": "event_callback", "event": {"type": "message", "channel": "C123", "ts": "1700000400.000500", "text": "not in the thread"}})
