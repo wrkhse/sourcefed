@@ -375,7 +375,9 @@ channel. MIT licensed; see [LICENSE](LICENSE).
 - [ ] Load source plugins from outside the package
 - [ ] The daemon, sources and connections as three rings
       ([RFC #56](https://github.com/wrkhse/sourcefed/issues/56))
-- [ ] Sources as Luau modules on a Rust host, reached through tack
+- [ ] Rewrite sourcefed in [Blood](https://github.com/anomalyco/blood) as a
+      [tack](https://github.com/wrkhse/tack) plugin, in this repository. This
+      replaces the plan for Luau sources on a Rust host
       ([workhorse#56](https://github.com/wrkhse/workhorse/issues/56))
 
 ## More

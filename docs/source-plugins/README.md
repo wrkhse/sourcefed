@@ -23,8 +23,10 @@ receives their webhooks, then deduplicates, triages and delivers their events.
 
 P2 to P5 were written for the Rust version of tack. tack has since been
 rewritten in Blood, without `tack_protocol`, a hook socket or a Source SDK, so
-the parts that wait on those will not arrive. sourcefed-core stays
-pinned to a Rust revision of tack.
+the parts that wait on those will not arrive. sourcefed itself will be rewritten
+in Blood as a tack plugin, in this repository, which replaces these plans and
+sourcefed-core. Until then, sourcefed-core stays pinned to a Rust revision of
+tack.
 
 Planned source and plugin work is in the [source and plugin API RFC][rfc]; the
 closed [#31][archive] records the migration scope.
