@@ -1,0 +1,42 @@
+name: Blood
+
+on:
+  push:
+    branches: [blood]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            blood: macos-arm64
+            sha256: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+          - runner: ubuntu-24.04
+            blood: linux-x86_64
+            sha256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Install the C tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld musl-dev
+      - name: Install Blood
+        env:
+          FILE: blood-0.0.28-${{ matrix.blood }}.tar.gz
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -O "https://github.com/anomalyco/blood/releases/download/v0.0.28/$FILE"
+          echo "$SHA256  $FILE" | shasum -a 256 -c
+          mkdir blood && tar -xzf "$FILE" -C blood
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: ./build.sh out
+      - run: ./test.sh out
